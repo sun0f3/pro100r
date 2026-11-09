@@ -1,9 +1,12 @@
-use gpui::{ClickEvent, Context, Div, Stateful, StatefulInteractiveElement, div, prelude::*, rgb, Styled};
+use gpui::{
+    div, prelude::*, rgb, ClickEvent, Context, Div, Stateful, StatefulInteractiveElement, Styled,
+};
 
 use crate::app::root::RootView;
 use crate::document::{CollisionMode, Project, Room, View};
 use crate::engine::Engine;
 use crate::io::storage::{self, RecentProject};
+use crate::theme::Tokens;
 
 /// The application's root view: the startup form until a project is opened,
 /// then the editor.
@@ -30,7 +33,11 @@ struct PendingRoom {
 
 impl PendingRoom {
     fn new() -> Self {
-        Self { width: 4000.0, depth: 3000.0, height: 2500.0 }
+        Self {
+            width: 4000.0,
+            depth: 3000.0,
+            height: 2500.0,
+        }
     }
 
     fn field(&mut self, dimension: usize, step: f64) {
@@ -103,7 +110,11 @@ impl Default for StartupView {
 }
 
 impl gpui::Render for StartupView {
-    fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
         if let Some(editor) = &self.editor {
             return div().size_full().child(editor.clone());
         }
@@ -116,6 +127,7 @@ impl StartupView {
     /// open a recent one.
     fn render_startup(&mut self, cx: &mut Context<Self>) -> Div {
         let recent = storage::list_recent(10);
+        let t = Tokens::get();
 
         let mut column = div()
             .size_full()
@@ -124,25 +136,25 @@ impl StartupView {
             .items_center()
             .justify_center()
             .gap_4()
-            .bg(rgb(0x1e2228))
-            .text_color(rgb(0xd8dde2))
+            .bg(rgb(t.panel))
+            .text_color(rgb(t.ink))
             .child(div().text_2xl().child("pro100r"))
             .child(div().child("Мебельный 3D-редактор"));
 
         if let Some(error) = &self.error {
-            column = column.child(div().text_color(rgb(0xff9050)).child(error.clone()));
+            column = column.child(div().text_color(rgb(t.warning)).child(error.clone()));
         }
 
         // Continue the last project.
         if let Some(last) = recent.first() {
             let path = last.path.clone();
-            column = column.child(
-                form_button("continue", "Продолжить последний проект", cx.listener(
-                    move |this, _e: &ClickEvent, _w, cx| {
-                        this.open_project(&path, cx);
-                    },
-                )),
-            );
+            column = column.child(form_button(
+                "continue",
+                "Продолжить последний проект",
+                cx.listener(move |this, _e: &ClickEvent, _w, cx| {
+                    this.open_project(&path, cx);
+                }),
+            ));
         }
 
         // New project: dimension steppers and a create button. The name is
@@ -152,35 +164,41 @@ impl StartupView {
         let width = pending.width;
         let depth = pending.depth;
         let height = pending.height;
-        let mut form = div().flex().flex_col().gap_2().items_center().child("Новый проект");
+        let mut form = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .items_center()
+            .child("Новый проект");
         form = form.child(dimension_steppers("Ширина", 0, pending.width, cx));
         form = form.child(dimension_steppers("Глубина", 1, pending.depth, cx));
         form = form.child(dimension_steppers("Высота", 2, pending.height, cx));
-        form = form.child(
-            form_button(
-                "new-project",
-                "Создать",
-                cx.listener(move |this, _e: &ClickEvent, _w, cx| {
-                    this.create_project(&name, width, depth, height, cx);
-                }),
-            ),
-        );
+        form = form.child(form_button(
+            "new-project",
+            "Создать",
+            cx.listener(move |this, _e: &ClickEvent, _w, cx| {
+                this.create_project(&name, width, depth, height, cx);
+            }),
+        ));
         column = column.child(form);
 
         // Recent projects.
         if !recent.is_empty() {
-            let mut list = div().flex().flex_col().gap_1().items_center().child("Недавние проекты");
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .items_center()
+                .child("Недавние проекты");
             for recent_project in &recent {
                 let path = recent_project.path.clone();
-                list = list.child(
-                    form_button(
-                        format!("recent-{}", recent_project.path.display()),
-                        &recent_name(recent_project),
-                        cx.listener(move |this, _e: &ClickEvent, _w, cx| {
-                            this.open_project(&path, cx);
-                        }),
-                    ),
-                );
+                list = list.child(form_button(
+                    format!("recent-{}", recent_project.path.display()),
+                    &recent_name(recent_project),
+                    cx.listener(move |this, _e: &ClickEvent, _w, cx| {
+                        this.open_project(&path, cx);
+                    }),
+                ));
             }
             column = column.child(list);
         }
@@ -208,12 +226,13 @@ fn form_button(
     label: &str,
     on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let t = Tokens::get();
     div()
         .id(id.into())
         .px_4()
         .py_2()
         .min_w_64()
-        .bg(rgb(0x2a2f38))
+        .bg(rgb(t.raised))
         .rounded_sm()
         .cursor_pointer()
         .on_click(on_click)
@@ -221,30 +240,50 @@ fn form_button(
 }
 
 /// One room dimension with ±100 mm step buttons.
-fn dimension_steppers(label: &'static str, dimension: usize, value: f64, cx: &Context<StartupView>) -> Div {
+fn dimension_steppers(
+    label: &'static str,
+    dimension: usize,
+    value: f64,
+    cx: &Context<StartupView>,
+) -> Div {
     div()
         .flex()
         .items_center()
         .gap_2()
         .child(div().w_24().child(label))
         .child(div().w_24().child(format!("{value:.0} mm")))
-        .child(step_button(format!("down-{dimension}"), dimension, -100.0, cx))
+        .child(step_button(
+            format!("down-{dimension}"),
+            dimension,
+            -100.0,
+            cx,
+        ))
         .child(step_button(format!("up-{dimension}"), dimension, 100.0, cx))
 }
 
 /// A ±step button for a pending room dimension.
-fn step_button(id: String, dimension: usize, step: f64, cx: &Context<StartupView>) -> Stateful<Div> {
+fn step_button(
+    id: String,
+    dimension: usize,
+    step: f64,
+    cx: &Context<StartupView>,
+) -> Stateful<Div> {
+    let t = Tokens::get();
     div()
         .id(id)
         .px_2()
         .py_0p5()
-        .bg(rgb(0x2f353d))
+        .bg(rgb(t.field))
         .rounded_xs()
         .cursor_pointer()
         .on_click(cx.listener(move |this, _e: &ClickEvent, _w, _cx| {
             this.pending.field(dimension, step);
         }))
-        .child(if step > 0.0 { format!("+{step:.0}") } else { format!("{step:.0}") })
+        .child(if step > 0.0 {
+            format!("+{step:.0}")
+        } else {
+            format!("{step:.0}")
+        })
 }
 
 /// A short unique suffix for generated project names.

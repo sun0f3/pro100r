@@ -55,7 +55,10 @@ fn the_saved_json_records_the_schema_version() {
     let (project, view, mode) = sample_project();
     let file = ProjectFile::from_project(&project, view, mode);
     let json = serde_json::to_string(&file).unwrap();
-    assert!(json.contains("\"schema_version\":1"), "the schema version must be written");
+    assert!(
+        json.contains("\"schema_version\":1"),
+        "the schema version must be written"
+    );
 }
 
 #[test]

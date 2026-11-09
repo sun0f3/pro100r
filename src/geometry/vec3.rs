@@ -7,7 +7,11 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    pub const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+    pub const ZERO: Vec3 = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
 
     pub fn new(x: f64, y: f64, z: f64) -> Self {
         Self { x, y, z }
@@ -41,11 +45,13 @@ impl Vec3 {
     }
 
     /// Method form of `+`, for callers that prefer named operations.
+    #[allow(clippy::should_implement_trait)]
     pub fn add(self, other: Vec3) -> Vec3 {
         self + other
     }
 
     /// Method form of `-`, for callers that prefer named operations.
+    #[allow(clippy::should_implement_trait)]
     pub fn sub(self, other: Vec3) -> Vec3 {
         self - other
     }

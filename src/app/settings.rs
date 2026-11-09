@@ -1,8 +1,10 @@
 use crate::app::root::RootView;
 use crate::document::Material;
 use crate::document::Panel;
+use crate::theme::Tokens;
 use gpui::{
-    ClickEvent, Context, Div, Stateful, StatefulInteractiveElement, div, prelude::*, rgba, rgb, Styled,
+    div, prelude::*, rgb, rgba, ClickEvent, Context, Div, Stateful, StatefulInteractiveElement,
+    Styled,
 };
 
 /// The panel settings modal's editable copy. The panel in the document is
@@ -15,7 +17,9 @@ pub struct PanelSettingsState {
 impl PanelSettingsState {
     /// A working copy of the panel's current state.
     pub fn from_panel(panel: &Panel) -> Self {
-        Self { panel: panel.clone() }
+        Self {
+            panel: panel.clone(),
+        }
     }
 
     /// The edited panel, or `None` when any dimension is invalid
@@ -57,26 +61,27 @@ pub fn modal(root: &RootView, cx: &Context<RootView>) -> Div {
     let Some(settings) = &root.state.settings else {
         return div();
     };
+    let t = Tokens::get();
     let panel = &settings.panel;
     div()
         .absolute()
         .size_full()
         .top_0()
         .left_0()
-        .bg(rgba(0x00000099))
+        .bg(rgba(t.overlay))
         .flex()
         .items_center()
         .justify_center()
         .child(
             div()
                 .w_96()
-                .bg(rgb(0x23272e))
+                .bg(rgb(t.surface))
                 .rounded_md()
                 .p_4()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .text_color(rgb(0xd8dde2))
+                .text_color(rgb(t.ink))
                 .child(div().text_lg().child("Panel Settings"))
                 .child(dimension_row(
                     "Length",
@@ -108,16 +113,21 @@ pub fn modal(root: &RootView, cx: &Context<RootView>) -> Div {
                         .gap_2()
                         .items_center()
                         .child(div().w_20().child("Material"))
-                        .child(material_button("Chipboard", Material::Chipboard, panel.material, cx))
+                        .child(material_button(
+                            "Chipboard",
+                            Material::Chipboard,
+                            panel.material,
+                            cx,
+                        ))
                         .child(material_button("MDF", Material::Mdf, panel.material, cx)),
                 )
-                .child(div().flex().gap_2().items_center().children([
-                    swatch(0xd2b48c, cx),
-                    swatch(0x9a6a4a, cx),
-                    swatch(0xe8e0d0, cx),
-                    swatch(0x505a66, cx),
-                    swatch(0x883333, cx),
-                ]))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .children(crate::theme::MATERIAL_SWATCHES.map(|color| swatch(color, cx))),
+                )
                 .child(
                     div()
                         .flex()
@@ -128,7 +138,7 @@ pub fn modal(root: &RootView, cx: &Context<RootView>) -> Div {
                                 .id("cancel")
                                 .px_3()
                                 .py_1()
-                                .bg(rgb(0x3a4048))
+                                .bg(rgb(t.accent_soft))
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _e: &ClickEvent, _w, _cx| {
@@ -141,7 +151,7 @@ pub fn modal(root: &RootView, cx: &Context<RootView>) -> Div {
                                 .id("ok")
                                 .px_3()
                                 .py_1()
-                                .bg(rgb(0x4a6da8))
+                                .bg(rgb(t.accent))
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _e: &ClickEvent, _w, _cx| {
@@ -154,14 +164,24 @@ pub fn modal(root: &RootView, cx: &Context<RootView>) -> Div {
 }
 
 /// The material selector button.
-fn material_button(label: &'static str, material: Material, current: Material, cx: &Context<RootView>) -> Stateful<Div> {
+fn material_button(
+    label: &'static str,
+    material: Material,
+    current: Material,
+    cx: &Context<RootView>,
+) -> Stateful<Div> {
+    let t = Tokens::get();
     div()
         .id(format!("material-{label}"))
         .px_2()
         .py_0p5()
         .rounded_xs()
         .cursor_pointer()
-        .bg(if current == material { rgb(0x4a6da8) } else { rgb(0x2f353d) })
+        .bg(if current == material {
+            rgb(t.accent)
+        } else {
+            rgb(t.field)
+        })
         .on_click(cx.listener(move |this, _e: &ClickEvent, _w, _cx| {
             if let Some(settings) = this.state.settings.as_mut() {
                 settings.panel.material = material;
@@ -197,11 +217,17 @@ fn dimension_row(
 }
 
 /// A ±step button for one dimension.
-fn step_button(label: &'static str, dimension: usize, step: f64, cx: &Context<RootView>) -> Stateful<Div> {
+fn step_button(
+    label: &'static str,
+    dimension: usize,
+    step: f64,
+    cx: &Context<RootView>,
+) -> Stateful<Div> {
+    let t = Tokens::get();
     div()
         .id(format!("step-{label}-{dimension}-{step}"))
         .px_1()
-        .bg(rgb(0x2f353d))
+        .bg(rgb(t.field))
         .rounded_xs()
         .cursor_pointer()
         .on_click(cx.listener(move |this, _e: &ClickEvent, _w, _cx| {
@@ -219,17 +245,22 @@ fn step_button(label: &'static str, dimension: usize, step: f64, cx: &Context<Ro
                 }
             }
         }))
-        .child(if step > 0.0 { format!("+{step:.0}") } else { format!("{step:.0}") })
+        .child(if step > 0.0 {
+            format!("+{step:.0}")
+        } else {
+            format!("{step:.0}")
+        })
 }
 
 /// The lock toggle beside one dimension.
 fn lock_toggle(dimension: usize, locked: bool, cx: &Context<RootView>) -> Stateful<Div> {
+    let t = Tokens::get();
     div()
         .id(format!("lock-{dimension}"))
         .px_1()
         .rounded_xs()
         .cursor_pointer()
-        .bg(if locked { rgb(0x6a5533) } else { rgb(0x2f353d) })
+        .bg(if locked { rgb(t.lock) } else { rgb(t.field) })
         .on_click(cx.listener(move |this, _e: &ClickEvent, _w, _cx| {
             if let Some(settings) = this.state.settings.as_mut() {
                 let locks = &mut settings.panel.locks;

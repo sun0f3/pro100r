@@ -66,7 +66,10 @@ mod tests {
     fn touching_boxes_do_not_overlap() {
         let a = Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 10.0, 10.0));
         let b = Aabb::new(Vec3::new(10.0, 0.0, 0.0), Vec3::new(20.0, 10.0, 10.0));
-        assert!(!a.overlaps(&b), "touching panels must not count as overlapping");
+        assert!(
+            !a.overlaps(&b),
+            "touching panels must not count as overlapping"
+        );
     }
 
     #[test]
@@ -88,7 +91,10 @@ mod tests {
         // Review Focus #1: a panel flush with the room wall is inside the room.
         let room = Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(4000.0, 3000.0, 2500.0));
         let flush = Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(600.0, 400.0, 16.0));
-        assert!(room.contains(&flush), "a panel flush with the wall is inside the room");
+        assert!(
+            room.contains(&flush),
+            "a panel flush with the wall is inside the room"
+        );
     }
 
     #[test]

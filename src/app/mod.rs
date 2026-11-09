@@ -9,8 +9,8 @@ pub use root::RootView;
 pub use settings::PanelSettingsState;
 pub use startup::StartupView;
 
-use crate::engine::Engine;
 use crate::engine::collision::EngineConflictReport;
+use crate::engine::Engine;
 use crate::scene::camera::Camera;
 
 /// The root view's state. The authoritative field list for the editor shell.

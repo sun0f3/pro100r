@@ -1,15 +1,20 @@
-use crate::app::status_line::{StatusLine, status_text};
+use crate::app::status_line::{status_text, StatusLine};
 use crate::app::toolbar::Toolbar;
 use crate::app::viewport::{Gesture, Viewport};
 use crate::app::{AppState, PanelSettingsState};
 use crate::document::{Axis, CollisionMode, Orientation, Panel, Project, Room};
-use crate::engine::movement::{KeyboardMove, MoveDirection, keyboard_move_axes, move_on_plane, move_to_limit, resize_axis};
-use crate::engine::{EditKind, Engine};
 use crate::engine::collision::EngineConflictReport;
+use crate::engine::movement::{
+    keyboard_move_axes, move_on_plane, move_to_limit, resize_axis, KeyboardMove, MoveDirection,
+};
+use crate::engine::{EditKind, Engine};
 use crate::geometry::Vec3;
-use crate::scene::camera::{Camera, VIEWPORT};
-use crate::scene::pick::{ActiveSurface, nearest_face};
-use gpui::{Context, Render, Window, div, prelude::*, Styled};
+use crate::scene::camera::{ease_in_out, Camera, VIEWPORT};
+use crate::scene::pick::{nearest_face, ActiveSurface};
+use gpui::{div, prelude::*, Bounds, Context, Pixels, Render, Styled, Window};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// A resize handle shown on the selected panel's nearest face.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,20 +31,42 @@ pub struct RootView {
     /// The active mouse gesture on the viewport. Interaction bookkeeping is
     /// view-local, not part of the document state.
     pub interaction: Gesture,
-    /// The viewport size the camera was last fitted to, so the camera
-    /// refits when the window is resized but not on every frame.
-    fitted_viewport: Option<(f64, f64)>,
+    /// The canvas' bounds, measured during paint. Every pointer position is
+    /// converted through this rect; the camera projects against its size.
+    pub canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The panel under the pointer, for the hover highlight.
+    pub hover: Option<usize>,
+    /// The camera has been fitted to the real canvas once.
+    fitted: bool,
+    /// The keyboard focus has been taken once, not on every frame.
+    focused: bool,
+    /// A view transition in flight (standard views, Home, Fit).
+    view_anim: Option<ViewAnim>,
     /// The keyboard focus handle, created once on the first render.
     focus_handle: Option<gpui::FocusHandle>,
+}
+
+/// A camera transition: `from` → `to` over `duration`, eased.
+#[derive(Clone, Copy)]
+struct ViewAnim {
+    from: Camera,
+    to: Camera,
+    started: Instant,
+    duration: Duration,
 }
 
 impl RootView {
     /// A root view for the engine's project: perspective camera fitted to
     /// the room, no selection, not armed, empty conflicts.
     pub fn new(engine: Engine) -> Self {
-        let camera = Camera::for_view(crate::document::View::Perspective, &engine.project().room, VIEWPORT);
+        let camera = Camera::for_view(
+            crate::document::View::Perspective,
+            &engine.project().room,
+            VIEWPORT,
+        );
         let room = engine.project().room;
-        let conflicts = EngineConflictReport::build(engine.panels(), &room, engine.collision_mode());
+        let conflicts =
+            EngineConflictReport::build(engine.panels(), &room, engine.collision_mode());
         RootView {
             state: AppState {
                 engine,
@@ -53,7 +80,11 @@ impl RootView {
                 shift_held: false,
             },
             interaction: Gesture::None,
-            fitted_viewport: None,
+            canvas_bounds: Rc::new(Cell::new(None)),
+            hover: None,
+            fitted: false,
+            focused: false,
+            view_anim: None,
             focus_handle: None,
         }
     }
@@ -87,10 +118,14 @@ impl RootView {
         let Some(settings) = self.state.settings.take() else {
             return;
         };
-        let Some(index) = self.state.selected else { return; };
+        let Some(index) = self.state.selected else {
+            return;
+        };
         match settings.apply() {
             Some(panel) => {
-                self.state.engine.replace_panel(index, panel, EditKind::Properties);
+                self.state
+                    .engine
+                    .replace_panel(index, panel, EditKind::Properties);
                 self.refresh_conflicts();
             }
             None => {
@@ -181,8 +216,12 @@ impl RootView {
     /// The toolbar movement command: acts along the room's fixed axis and
     /// continues to the limit.
     pub fn move_selected(&mut self, direction: MoveDirection) {
-        let Some(index) = self.state.selected else { return; };
-        let Some(panel) = self.state.engine.panel(index).cloned() else { return; };
+        let Some(index) = self.state.selected else {
+            return;
+        };
+        let Some(panel) = self.state.engine.panel(index).cloned() else {
+            return;
+        };
         let (axis, sign) = direction.axis_and_sign();
         let room = self.state.engine.project().room;
         let moved = move_to_limit(
@@ -197,15 +236,21 @@ impl RootView {
         );
         let mut panel = panel;
         panel.position = moved;
-        self.state.engine.replace_panel(index, panel, EditKind::Move);
+        self.state
+            .engine
+            .replace_panel(index, panel, EditKind::Move);
         self.refresh_conflicts();
     }
 
     /// The keyboard movement command: 1 mm per step in the main plane of
     /// the current view. The step changes exactly one room axis.
     pub fn move_selected_by(&mut self, dir: KeyboardMove) {
-        let Some(index) = self.state.selected else { return; };
-        let Some(panel) = self.state.engine.panel(index).cloned() else { return; };
+        let Some(index) = self.state.selected else {
+            return;
+        };
+        let Some(panel) = self.state.engine.panel(index).cloned() else {
+            return;
+        };
         let (right, up) = self.state.camera.screen_basis();
         let (axis, sign) = keyboard_move_axes(self.state.engine.view(), right, up, dir);
         let delta = Vec3::ZERO.with_component(axis.index(), sign); // 1 mm
@@ -221,7 +266,9 @@ impl RootView {
         );
         let mut panel = panel;
         panel.position = moved;
-        self.state.engine.replace_panel(index, panel, EditKind::Move);
+        self.state
+            .engine
+            .replace_panel(index, panel, EditKind::Move);
         self.refresh_conflicts();
     }
 
@@ -297,6 +344,11 @@ impl RootView {
             "escape" => {
                 if self.state.settings.is_some() {
                     self.cancel_settings();
+                } else if !matches!(self.interaction, Gesture::None) {
+                    // Cancel a pending press or a panel drag.
+                    self.interaction = Gesture::None;
+                } else if self.view_anim.is_some() {
+                    self.cancel_view_animation();
                 } else if self.state.fullscreen {
                     self.toggle_fullscreen();
                 }
@@ -311,13 +363,81 @@ impl RootView {
         self.state.fullscreen = !self.state.fullscreen;
     }
 
+    /// The canvas size used by the camera; falls back to the test viewport
+    /// before the first paint.
+    fn viewport_size(&self) -> (f64, f64) {
+        match self.canvas_bounds.get() {
+            Some(bounds) => (
+                bounds.size.width.as_f32() as f64,
+                bounds.size.height.as_f32() as f64,
+            ),
+            None => VIEWPORT,
+        }
+    }
+
+    /// Switches to a standard view and animates the camera to it. Before
+    /// this, the view buttons only changed the enum and the camera stayed
+    /// where it was.
+    pub fn set_view(&mut self, view: crate::document::View, cx: &mut Context<Self>) {
+        self.state.engine.set_view(view);
+        let to = Camera::for_view(
+            view,
+            &self.state.engine.project().room,
+            self.viewport_size(),
+        );
+        self.animate_to(to, cx);
+    }
+
+    /// Frames the whole room from the current direction.
+    pub fn fit_room(&mut self, cx: &mut Context<Self>) {
+        let mut to = self.state.camera;
+        to.fit_room(&self.state.engine.project().room, self.viewport_size());
+        self.animate_to(to, cx);
+    }
+
+    /// Animates the camera to `to` over a short, eased transition.
+    pub fn animate_to(&mut self, to: Camera, cx: &mut Context<Self>) {
+        if !to.distance.is_finite() || to.distance <= 0.0 {
+            return;
+        }
+        self.view_anim = Some(ViewAnim {
+            from: self.state.camera,
+            to,
+            started: Instant::now(),
+            duration: Duration::from_millis(280),
+        });
+        cx.notify();
+    }
+
+    /// Stops a view transition where it is (the user took over the camera).
+    pub fn cancel_view_animation(&mut self) {
+        self.view_anim = None;
+    }
+
+    /// Advances the view transition to the current instant.
+    fn advance_animation(&mut self) {
+        let Some(anim) = self.view_anim else {
+            return;
+        };
+        let raw = anim.started.elapsed().as_secs_f64() / anim.duration.as_secs_f64();
+        let t = raw.clamp(0.0, 1.0);
+        self.state.camera = Camera::interpolate(&anim.from, &anim.to, ease_in_out(t));
+        if t >= 1.0 {
+            self.view_anim = None;
+        }
+    }
+
     /// The resize handles of the selected panel: one per unlocked dimension
     /// of the nearest camera-facing face, positioned on the camera-side
     /// edge of that face. Recomputed on every call — the camera is part of
     /// the input, so orbiting rebuilds them.
     pub fn resize_handles(&self) -> Vec<ResizeHandle> {
-        let Some(index) = self.state.selected else { return Vec::new(); };
-        let Some(panel) = self.state.engine.panel(index) else { return Vec::new(); };
+        let Some(index) = self.state.selected else {
+            return Vec::new();
+        };
+        let Some(panel) = self.state.engine.panel(index) else {
+            return Vec::new();
+        };
         let aabb = panel.aabb();
         let normal = nearest_face(&aabb, &self.state.camera);
         let camera_position = self.state.camera.position();
@@ -335,11 +455,14 @@ impl RootView {
                 let side = if toward_camera >= 0.0 { 1.0 } else { -1.0 };
                 let normal_index = normal.index();
                 let mut position = face_center;
-                position = position.with_component(index, face_center.component(index) + side * half);
+                position =
+                    position.with_component(index, face_center.component(index) + side * half);
                 position = position.with_component(normal_index, {
                     // On the face's plane: the face centre's normal coordinate
                     // is the panel centre; use the face plane itself.
-                    if camera_position.component(normal_index) >= face_center.component(normal_index) {
+                    if camera_position.component(normal_index)
+                        >= face_center.component(normal_index)
+                    {
                         aabb.max.component(normal_index)
                     } else {
                         aabb.min.component(normal_index)
@@ -364,8 +487,12 @@ impl RootView {
     /// Resizes the selected panel along a room axis through `resize_axis`
     /// (undoable). Returns whether a resize was applied.
     pub fn apply_resize(&mut self, axis: Axis, delta: f64) -> bool {
-        let Some(index) = self.state.selected else { return false; };
-        let Some(panel) = self.state.engine.panel(index).cloned() else { return false; };
+        let Some(index) = self.state.selected else {
+            return false;
+        };
+        let Some(panel) = self.state.engine.panel(index).cloned() else {
+            return false;
+        };
         let Some(resized) = resize_axis(
             &panel,
             index,
@@ -378,7 +505,9 @@ impl RootView {
         ) else {
             return false;
         };
-        self.state.engine.replace_panel(index, resized, EditKind::Resize);
+        self.state
+            .engine
+            .replace_panel(index, resized, EditKind::Resize);
         self.refresh_conflicts();
         true
     }
@@ -402,18 +531,73 @@ impl RootView {
         self.state.arming_add_panel = false;
         self.state.settings = None;
         self.state.camera = Camera::for_view(self.state.engine.view(), &room, viewport);
-        self.fitted_viewport = Some(viewport);
+        self.fitted = true;
         self.refresh_conflicts();
         Ok(())
     }
+}
 
-    /// Refits the camera when the viewport size changed (window resize).
-    fn refit_if_resized(&mut self, window: &Window) {
-        let size = window.viewport_size();
-        let viewport = (size.width.to_f64(), size.height.to_f64());
-        if self.fitted_viewport != Some(viewport) {
-            self.state.camera.fit_room(&self.state.engine.project().room, viewport);
-            self.fitted_viewport = Some(viewport);
+impl Render for RootView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Fit once, to the real canvas. Later resizes keep the user's zoom.
+        if !self.fitted {
+            if let Some(bounds) = self.canvas_bounds.get() {
+                let size = (
+                    bounds.size.width.as_f32() as f64,
+                    bounds.size.height.as_f32() as f64,
+                );
+                self.state
+                    .camera
+                    .fit_room(&self.state.engine.project().room, size);
+                self.fitted = true;
+            }
+        }
+        self.advance_animation();
+        if self.view_anim.is_some() {
+            window.request_animation_frame();
+        }
+        let focus_handle = self
+            .focus_handle
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        if !self.focused {
+            window.focus(&focus_handle, cx);
+            self.focused = true;
+        }
+        let keyboard = {
+            let handle = focus_handle.clone();
+            div()
+                .track_focus(&handle)
+                .key_context("root")
+                .on_key_down(
+                    cx.listener(|this, event: &gpui::KeyDownEvent, _window, _cx| {
+                        this.on_key(&event.keystroke.key, &event.keystroke.modifiers);
+                    }),
+                )
+                .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, _cx| {
+                    // Shift released: the bypass ends with the gesture.
+                    this.state.shift_held = event.keystroke.modifiers.shift;
+                }))
+        };
+        let viewport = Viewport::render(&self.state, self.hover, self.canvas_bounds.clone(), cx);
+        let shell = if self.state.fullscreen {
+            // Fullscreen hides the surrounding interface entirely.
+            div().size_full().child(viewport)
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(Toolbar::render(&self.state, cx))
+                .child(viewport)
+                .child(StatusLine::render(&self.state))
+        };
+        let shell = keyboard.size_full().child(shell);
+        if self.state.settings.is_some() {
+            // The settings modal overlays the scene.
+            shell.child(crate::app::settings::modal(self, cx))
+        } else {
+            shell
         }
     }
 }
@@ -422,8 +606,8 @@ impl RootView {
 mod tests {
     use super::*;
     use crate::document::{Axis, CollisionMode, Material, Project, Room};
-    use crate::engine::Engine;
     use crate::engine::movement::{KeyboardMove, MoveDirection};
+    use crate::engine::Engine;
     use crate::geometry::Vec3;
     use crate::scene::pick::ActiveSurface;
     use crate::scene::VIEWPORT;
@@ -436,7 +620,9 @@ mod tests {
     #[test]
     fn adding_a_panel_uses_the_standard_size() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         let p = r.state.engine.panel(index).unwrap();
         assert_eq!(p.length, 600.0);
         assert_eq!(p.width, 400.0);
@@ -448,7 +634,9 @@ mod tests {
     #[test]
     fn the_new_panel_is_centred_on_the_click_point() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         let p = r.state.engine.panel(index).unwrap();
         // The click point is on the floor plane; the panel's centre is at the
         // click point in the two in-plane axes.
@@ -456,7 +644,10 @@ mod tests {
         assert_eq!(p.position.y, 1000.0);
         // The panel rests ON the floor, so its centre is half a thickness above
         // the click point. The click point is on the surface, not at the centre.
-        assert_eq!(p.position.z, 8.0, "the panel sits on the floor with half its thickness below the centre");
+        assert_eq!(
+            p.position.z, 8.0,
+            "the panel sits on the floor with half its thickness below the centre"
+        );
         assert_eq!(p.aabb().min.z, 0.0, "the panel rests on the floor");
     }
 
@@ -465,7 +656,9 @@ mod tests {
         let mut r = root();
         // The ceiling's normal is along Z, so a panel placed there lies flat:
         // its thickness runs along Z.
-        let index = r.add_panel_at(ActiveSurface::Ceiling, Vec3::new(1000.0, 1000.0, 2500.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Ceiling, Vec3::new(1000.0, 1000.0, 2500.0))
+            .unwrap();
         let p = r.state.engine.panel(index).unwrap();
         let size = p.aabb().size();
         assert_eq!(size.z, 16.0, "the thickness runs along the surface normal");
@@ -477,8 +670,12 @@ mod tests {
     fn the_add_panel_button_disarms_after_one_placement() {
         let mut r = root();
         r.state.arming_add_panel = true;
-        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
-        assert!(!r.state.arming_add_panel, "the Add Panel button must deactivate after one panel");
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        assert!(
+            !r.state.arming_add_panel,
+            "the Add Panel button must deactivate after one panel"
+        );
     }
 
     #[test]
@@ -487,7 +684,9 @@ mod tests {
         // Clicking very close to the origin corner: the panel's near edge is
         // within half its width of the X=0 wall, so it aligns flush against
         // the wall on each in-plane axis.
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(10.0, 10.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(10.0, 10.0, 0.0))
+            .unwrap();
         let p = r.state.engine.panel(index).unwrap();
         let b = p.aabb();
         let room = r.state.engine.project().room;
@@ -500,19 +699,29 @@ mod tests {
     #[test]
     fn a_panel_in_the_middle_of_a_surface_is_not_pushed_to_a_wall() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+            .unwrap();
         let p = r.state.engine.panel(index).unwrap();
         let b = p.aabb();
-        assert_eq!(b.center().x, 2000.0, "a panel away from the corners keeps its position");
+        assert_eq!(
+            b.center().x,
+            2000.0,
+            "a panel away from the corners keeps its position"
+        );
         assert_eq!(b.center().y, 1500.0);
     }
 
     #[test]
     fn a_panel_created_in_conflict_is_marked_immediately() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         // Add a second panel in the same place.
-        let second = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let second = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         r.refresh_conflicts();
         assert!(r.state.conflicts.conflicting.contains(&index));
         assert!(r.state.conflicts.conflicting.contains(&second));
@@ -521,7 +730,9 @@ mod tests {
     #[test]
     fn cancelling_the_settings_leaves_the_panel_unchanged() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         let before = r.state.engine.panel(index).unwrap().clone();
         r.state.settings = Some(PanelSettingsState::from_panel(&before));
         r.state.settings.as_mut().unwrap().panel.length = 999.0;
@@ -533,8 +744,12 @@ mod tests {
     #[test]
     fn confirming_the_settings_applies_the_changes() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
-        r.state.settings = Some(PanelSettingsState::from_panel(r.state.engine.panel(index).unwrap()));
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.settings = Some(PanelSettingsState::from_panel(
+            r.state.engine.panel(index).unwrap(),
+        ));
         r.state.settings.as_mut().unwrap().panel.length = 999.0;
         r.state.settings.as_mut().unwrap().panel.material = Material::Mdf;
         r.confirm_settings();
@@ -546,10 +761,17 @@ mod tests {
     #[test]
     fn a_locked_dimension_cannot_be_edited_in_the_settings() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
-        r.state.settings = Some(PanelSettingsState::from_panel(r.state.engine.panel(index).unwrap()));
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.settings = Some(PanelSettingsState::from_panel(
+            r.state.engine.panel(index).unwrap(),
+        ));
         let s = r.state.settings.as_mut().unwrap();
-        assert!(s.thickness_editable() == false, "thickness is locked on a new panel");
+        assert!(
+            !s.thickness_editable(),
+            "thickness is locked on a new panel"
+        );
         s.panel.locks.thickness = false;
         assert!(s.thickness_editable(), "an unlocked thickness is editable");
     }
@@ -560,12 +782,25 @@ mod tests {
         // the camera with its TOP face (normal along Z), so a drag moves the
         // panel across the floor — in X and Y — and never along Z.
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
         let delta = r.drag_delta(Vec3::new(50.0, 50.0, 50.0));
-        let normal = nearest_face(&r.state.engine.panel(index).unwrap().aabb(), &r.state.camera);
-        assert_eq!(normal, Axis::Z, "the fixture must face the camera with its top face");
-        assert_eq!(delta.component(normal.index()), 0.0, "the normal axis must not change");
+        let normal = nearest_face(
+            &r.state.engine.panel(index).unwrap().aabb(),
+            &r.state.camera,
+        );
+        assert_eq!(
+            normal,
+            Axis::Z,
+            "the fixture must face the camera with its top face"
+        );
+        assert_eq!(
+            delta.component(normal.index()),
+            0.0,
+            "the normal axis must not change"
+        );
         assert_ne!(delta.x, 0.0, "the in-plane axes do change");
         assert_ne!(delta.y, 0.0, "the in-plane axes do change");
     }
@@ -573,35 +808,51 @@ mod tests {
     #[test]
     fn keyboard_movement_steps_one_millimetre() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         let before = r.state.engine.panel(index).unwrap().position;
         r.move_selected_by(KeyboardMove::Right);
         let after = r.state.engine.panel(index).unwrap().position;
-        assert!((after.x - before.x - 1.0).abs() < 1e-9, "moved {before:?} -> {after:?}");
+        assert!(
+            (after.x - before.x - 1.0).abs() < 1e-9,
+            "moved {before:?} -> {after:?}"
+        );
     }
 
     #[test]
     fn toolbar_movement_continues_to_the_limit() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         r.move_selected(MoveDirection::Right);
         let p = r.state.engine.panel(index).unwrap().position;
-        assert!(p.x > 1000.0, "the panel travelled until it hit a limit, got {p:?}");
+        assert!(
+            p.x > 1000.0,
+            "the panel travelled until it hit a limit, got {p:?}"
+        );
     }
 
     #[test]
     fn moving_with_shift_bypasses_the_collision_check() {
         let mut r = root();
         // Two overlapping panels.
-        let first = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
-        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let first = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         // The placement selects the newest panel; move the first one.
         r.state.selected = Some(first);
         r.state.shift_held = true;
         let before = r.state.engine.panel(first).unwrap().position;
         r.move_selected_by(KeyboardMove::Right);
         let after = r.state.engine.panel(first).unwrap().position;
-        assert!((after.x - before.x - 1.0).abs() < 1e-9, "shift bypassed the check");
+        assert!(
+            (after.x - before.x - 1.0).abs() < 1e-9,
+            "shift bypassed the check"
+        );
         // The conflict remains after Shift is released.
         r.state.shift_held = false;
         r.refresh_conflicts();
@@ -620,7 +871,9 @@ mod tests {
     #[test]
     fn deleting_the_selected_panel_removes_it_and_undo_restores_it() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
         r.delete_selected();
         assert_eq!(r.state.engine.panels().len(), 0);
@@ -631,8 +884,11 @@ mod tests {
     #[test]
     fn undoing_a_conflicting_move_restores_the_position_and_clears_the_conflict() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
-        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         // The placement selects the newest panel; move the first one.
         r.state.selected = Some(index);
         let before = r.state.engine.panel(index).unwrap().position;
@@ -649,7 +905,9 @@ mod tests {
     #[test]
     fn a_locked_dimension_has_no_resize_handle() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
         let handles = r.resize_handles();
         assert!(
@@ -661,17 +919,27 @@ mod tests {
     #[test]
     fn an_unlocked_dimension_produces_a_resize_handle() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
         let handles = r.resize_handles();
-        assert!(handles.iter().any(|h| h.axis == Axis::X), "the unlocked length must produce a handle");
-        assert!(handles.iter().any(|h| h.axis == Axis::Y), "the unlocked width must produce a handle");
+        assert!(
+            handles.iter().any(|h| h.axis == Axis::X),
+            "the unlocked length must produce a handle"
+        );
+        assert!(
+            handles.iter().any(|h| h.axis == Axis::Y),
+            "the unlocked width must produce a handle"
+        );
     }
 
     #[test]
     fn the_resize_handles_follow_the_camera() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
         let before = r.resize_handles();
         // Orbit the camera to the opposite side; the handles are rebuilt on
@@ -689,12 +957,15 @@ mod tests {
     #[test]
     fn shift_bypasses_the_collision_check_during_a_resize() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
         // A neighbour immediately to the right blocks a resize in Basic mode.
-        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1600.0, 1000.0, 0.0)).unwrap();
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1600.0, 1000.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
-        let blocked = r.apply_resize(Axis::X, 5000.0);
+        r.apply_resize(Axis::X, 5000.0);
         let after_blocked = r.state.engine.panel(index).unwrap().length;
 
         // With Shift held the resize may pass the neighbour.
@@ -717,29 +988,49 @@ mod tests {
     #[test]
     fn resizing_keeps_the_opposite_face_fixed_and_preserves_the_orientation() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
         let before = r.state.engine.panel(index).unwrap().clone();
         assert!(r.apply_resize(Axis::X, 100.0));
         let after = r.state.engine.panel(index).unwrap();
-        assert_eq!(after.orientation, before.orientation, "resize preserves the orientation");
+        assert_eq!(
+            after.orientation, before.orientation,
+            "resize preserves the orientation"
+        );
         assert_eq!(after.length, before.length + 100.0);
         // The min corner along X stays fixed; the panel grows toward +X.
-        assert_eq!(after.aabb().min.x, before.aabb().min.x, "the opposite face is fixed");
-        assert_eq!(after.position.x, before.position.x + 50.0, "the centre moves by half the growth");
+        assert_eq!(
+            after.aabb().min.x,
+            before.aabb().min.x,
+            "the opposite face is fixed"
+        );
+        assert_eq!(
+            after.position.x,
+            before.position.x + 50.0,
+            "the centre moves by half the growth"
+        );
     }
 
     #[test]
     fn resizing_in_basic_mode_stops_at_a_neighbour() {
         let mut r = root();
-        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
         // A neighbour immediately to the right.
-        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1600.0, 1000.0, 0.0)).unwrap();
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1600.0, 1000.0, 0.0))
+            .unwrap();
         r.state.selected = Some(index);
         r.apply_resize(Axis::X, 5000.0);
         let after = r.state.engine.panel(index).unwrap();
-        assert!(after.length < 5000.0, "the resize stopped at a limit, got {}", after.length);
+        assert!(
+            after.length < 5000.0,
+            "the resize stopped at a limit, got {}",
+            after.length
+        );
     }
 
     #[test]
@@ -755,7 +1046,8 @@ mod tests {
     #[test]
     fn opening_a_new_project_fits_the_camera_to_its_room() {
         let mut r = root();
-        r.new_project("Кухня", 5000.0, 4000.0, 3000.0, VIEWPORT).unwrap();
+        r.new_project("Кухня", 5000.0, 4000.0, 3000.0, VIEWPORT)
+            .unwrap();
         let room = r.state.engine.project().room;
         assert_eq!(room.width, 5000.0);
         assert_eq!(room.depth, 4000.0);
@@ -768,54 +1060,19 @@ mod tests {
             Vec3::new(5000.0, 0.0, 0.0),
             Vec3::new(0.0, 4000.0, 3000.0),
         ] {
-            let screen = r.state.camera.project(corner, VIEWPORT)
+            let screen = r
+                .state
+                .camera
+                .project(corner, VIEWPORT)
                 .unwrap_or_else(|| panic!("corner {corner:?} must be visible"));
-            assert!(screen.0 >= 0.0 && screen.0 <= VIEWPORT.0, "corner {corner:?} is off-screen");
-            assert!(screen.1 >= 0.0 && screen.1 <= VIEWPORT.1, "corner {corner:?} is off-screen");
-        }
-    }
-}
-
-impl Render for RootView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.refit_if_resized(window);
-        let focus_handle = self
-            .focus_handle
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        window.focus(&focus_handle, cx);
-        let keyboard = {
-            let handle = focus_handle.clone();
-            div()
-                .track_focus(&handle)
-                .key_context("root")
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _window, _cx| {
-                    this.on_key(&event.keystroke.key, &event.keystroke.modifiers);
-                }))
-                .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, _cx| {
-                    // Shift released: the bypass ends with the gesture.
-                    this.state.shift_held = event.keystroke.modifiers.shift;
-                }))
-        };
-        let viewport = Viewport::new(&self.state, cx);
-        let shell = if self.state.fullscreen {
-            // Fullscreen hides the surrounding interface entirely.
-            div().size_full().child(viewport)
-        } else {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(Toolbar::new(&self.state, cx))
-                .child(viewport)
-                .child(StatusLine::new(&self.state))
-        };
-        let shell = keyboard.size_full().child(shell);
-        if self.state.settings.is_some() {
-            // The settings modal overlays the scene.
-            shell.child(crate::app::settings::modal(self, cx))
-        } else {
-            shell
+            assert!(
+                screen.0 >= 0.0 && screen.0 <= VIEWPORT.0,
+                "corner {corner:?} is off-screen"
+            );
+            assert!(
+                screen.1 >= 0.0 && screen.1 <= VIEWPORT.1,
+                "corner {corner:?} is off-screen"
+            );
         }
     }
 }

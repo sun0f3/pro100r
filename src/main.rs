@@ -1,4 +1,4 @@
-use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{prelude::*, px, size, App, Bounds, WindowBounds, WindowOptions};
 use pro100r::app::startup::StartupView;
 
 fn main() {

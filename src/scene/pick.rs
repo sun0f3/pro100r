@@ -1,12 +1,12 @@
-use crate::document::Axis;
-use crate::document::session::View;
 use crate::document::room::Room;
+use crate::document::session::View;
+use crate::document::{Axis, Panel};
 use crate::geometry::{Aabb, Vec3};
 use crate::scene::camera::Camera;
 
 /// A room surface. The names refer to the ROOM's faces, not to the views:
-/// the `Front` view looks at the room's `Back` wall (a camera on the -Y
-/// side, looking toward +Y, sees the wall at y = 0).
+/// the `Front` view looks at the room's `Front` wall (a camera on the -Y
+/// side, looking toward +Y, sees the wall at y = depth).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveSurface {
     Floor,
@@ -47,84 +47,86 @@ impl ActiveSurface {
         let (w, d, h) = (room.width, room.depth, room.height);
         let (x, y, z) = (point.x, point.y, point.z);
         match self {
-            ActiveSurface::Floor | ActiveSurface::Ceiling => (0.0..=w).contains(&x) && (0.0..=d).contains(&y),
-            ActiveSurface::Left | ActiveSurface::Right => (0.0..=d).contains(&y) && (0.0..=h).contains(&z),
-            ActiveSurface::Front | ActiveSurface::Back => (0.0..=w).contains(&x) && (0.0..=h).contains(&z),
+            ActiveSurface::Floor | ActiveSurface::Ceiling => {
+                (0.0..=w).contains(&x) && (0.0..=d).contains(&y)
+            }
+            ActiveSurface::Left | ActiveSurface::Right => {
+                (0.0..=d).contains(&y) && (0.0..=h).contains(&z)
+            }
+            ActiveSurface::Front | ActiveSurface::Back => {
+                (0.0..=w).contains(&x) && (0.0..=h).contains(&z)
+            }
         }
     }
 }
 
-/// All six surfaces, in a stable order.
-const ALL_SURFACES: [ActiveSurface; 6] = [
-    ActiveSurface::Floor,
-    ActiveSurface::Ceiling,
-    ActiveSurface::Left,
-    ActiveSurface::Right,
-    ActiveSurface::Front,
-    ActiveSurface::Back,
-];
+/// The three room surfaces the camera looks toward: the far wall on each
+/// axis. The direction of the view is what decides — the camera may stand
+/// outside or inside the room, and the wall behind it is never drawn.
+///
+/// A level camera (no vertical component) uses the floor, so the furniture's
+/// floor stays visible; a camera looking up swaps the floor for the ceiling.
+/// When a horizontal component is exactly zero, the camera's position
+/// against the room centre breaks the tie (Left, Back, Floor), keeping the
+/// side views deterministic.
+pub fn visible_surfaces(camera: &Camera) -> [ActiveSurface; 3] {
+    let center = camera.target;
+    let position = camera.position();
+    let dir = camera.view_direction();
+    const EPS: f64 = 1e-9;
+    [
+        if dir.x > EPS {
+            ActiveSurface::Right
+        } else if dir.x < -EPS || position.x >= center.x {
+            ActiveSurface::Left
+        } else {
+            ActiveSurface::Right
+        },
+        if dir.y > EPS {
+            ActiveSurface::Front
+        } else if dir.y < -EPS || position.y >= center.y {
+            ActiveSurface::Back
+        } else {
+            ActiveSurface::Front
+        },
+        if dir.z > EPS {
+            ActiveSurface::Ceiling
+        } else {
+            ActiveSurface::Floor
+        },
+    ]
+}
 
-/// The room surfaces facing the camera.
+/// The room surfaces the camera can see and click, in a stable order.
 ///
 /// Side views give exactly one surface: the `Front` view shows the room's
-/// `Back` wall, the `Rear` view the `Front` wall, the `Top` view the
+/// `Front` wall, the `Rear` view the `Back` wall, the `Top` view the
 /// `Floor`, the `Bottom` view the `Ceiling`. Perspective gives the three
-/// surfaces whose outward normals point toward the camera — exactly one of
-/// each opposite pair, chosen by where the camera stands relative to the
-/// room's centre. Looking upward replaces the floor with the ceiling.
+/// far surfaces from [`visible_surfaces`]. Looking upward places the camera
+/// below the room, so the ceiling replaces the floor.
 pub fn active_surfaces(view: View, camera: &Camera) -> Vec<ActiveSurface> {
     match view {
-        View::Front => vec![ActiveSurface::Back],
-        View::Rear => vec![ActiveSurface::Front],
+        View::Front => vec![ActiveSurface::Front],
+        View::Rear => vec![ActiveSurface::Back],
         View::Top => vec![ActiveSurface::Floor],
         View::Bottom => vec![ActiveSurface::Ceiling],
-        View::Perspective => {
-            // A representative point of the room the camera is compared
-            // against: the room centre is not enough for a camera roughly
-            // level with it, so compare against each axis' mid-range of the
-            // camera's own view of the room. The centre works for the MVP:
-            // the camera is always outside the room, so for each pair it is
-            // unambiguously on one side.
-            let mut surfaces = Vec::with_capacity(3);
-            // The room centre comes from the camera's fitted target only
-            // indirectly; derive it from the camera-free rule: the camera
-            // position against the centre of each pair's plane span. We need
-            // the room, so the caller's camera must have been fitted; use
-            // the target as the room centre proxy.
-            let center = camera.target;
-            let position = camera.position();
-            if position.x > center.x {
-                surfaces.push(ActiveSurface::Right);
-            } else {
-                surfaces.push(ActiveSurface::Left);
-            }
-            if position.y > center.y {
-                surfaces.push(ActiveSurface::Front);
-            } else {
-                surfaces.push(ActiveSurface::Back);
-            }
-            if position.z > center.z {
-                surfaces.push(ActiveSurface::Ceiling);
-            } else {
-                surfaces.push(ActiveSurface::Floor);
-            }
-            surfaces
-        }
+        View::Perspective => visible_surfaces(camera).to_vec(),
     }
 }
 
-/// The angle, in degrees, between the surface's inward normal and the
-/// camera's view direction.
+/// The angle, in degrees, between the surface's outward normal and the
+/// camera's view direction. The visible surfaces lie on the far side of the
+/// room, so their outward normal points out of the room interior — roughly
+/// the way the camera looks. The smallest angle is the surface the camera
+/// faces most directly.
 fn surface_angle(surface: ActiveSurface, view_direction: Vec3) -> f64 {
-    let normal = surface.inward_normal();
+    let normal = surface.inward_normal() * -1.0;
     let cos = normal.dot(view_direction).clamp(-1.0, 1.0);
     cos.acos().to_degrees()
 }
 
-/// The surface whose inward normal forms the smallest angle with the
-/// camera's view direction. Using the inward normal is what makes the rule
-/// work: the surface the camera faces is the one whose inward normal points
-/// the same way the camera looks.
+/// The visible surface whose outward normal forms the smallest angle with
+/// the camera's view direction — the surface the camera faces most directly.
 pub fn main_surface(view: View, camera: &Camera) -> ActiveSurface {
     let view_direction = camera.view_direction();
     active_surfaces(view, camera)
@@ -147,10 +149,8 @@ pub fn nearest_face(aabb: &Aabb, camera: &Camera) -> Axis {
     for axis in [Axis::X, Axis::Y, Axis::Z] {
         let index = axis.index();
         for face_min in [true, false] {
-            let normal = Vec3::new(0.0, 0.0, 0.0).with_component(
-                index,
-                if face_min { -1.0 } else { 1.0 },
-            );
+            let normal =
+                Vec3::new(0.0, 0.0, 0.0).with_component(index, if face_min { -1.0 } else { 1.0 });
             let plane = if face_min {
                 aabb.min.component(index)
             } else {
@@ -169,10 +169,11 @@ pub fn nearest_face(aabb: &Aabb, camera: &Camera) -> Axis {
     best.1
 }
 
-/// The surface hit by the ray and the hit point. All six surfaces take
-/// part; the NEAREST hit along the ray wins. When two hits are equally
-/// close, the current view provides the tie-break: the view's main surface
-/// is preferred.
+/// The active surface hit by the ray and the hit point. Only the active
+/// (visible) surfaces take part: the hidden near walls are not clickable, so
+/// a panel is never placed on a surface the user cannot see. The NEAREST hit
+/// along the ray wins. When two hits are equally close (a shared edge), the
+/// current view's main surface is preferred.
 pub fn pick_surface(
     ray_origin: Vec3,
     ray_dir: Vec3,
@@ -182,7 +183,7 @@ pub fn pick_surface(
 ) -> Option<(ActiveSurface, Vec3)> {
     let preferred = main_surface(view, camera);
     let mut best: Option<(f64, ActiveSurface, Vec3)> = None;
-    for surface in ALL_SURFACES {
+    for surface in active_surfaces(view, camera) {
         let (axis_index, plane_coord) = surface.plane(room);
         let d = ray_dir.component(axis_index);
         if d.abs() < 1e-9 {
@@ -196,22 +197,84 @@ pub fn pick_surface(
         if !surface.rectangle_contains(hit, room) {
             continue;
         }
-        match best {
-            // An existing hit strictly nearer (with a small epsilon for the
-            // shared-edge tie) stays; the preferred surface wins ties.
-            Some((t_best, _, _)) if t_best < t - 1e-6 => {}
-            Some((_, s, _)) if s == preferred => {}
-            Some((t_best, _, _)) if t_best <= t + 1e-6 => {
-                // Equal within epsilon and not the preferred one: keep it
-                // only if the candidate is not nearer.
-                if t < t_best {
-                    best = Some((t, surface, hit));
-                }
+        let replace = match best {
+            None => true,
+            Some((t_best, best_surface, _)) => {
+                t < t_best - 1e-6
+                    || ((t - t_best).abs() <= 1e-6
+                        && surface == preferred
+                        && best_surface != preferred)
             }
-            _ => best = Some((t, surface, hit)),
+        };
+        if replace {
+            best = Some((t, surface, hit));
         }
     }
     best.map(|(_, surface, hit)| (surface, hit))
+}
+
+/// A panel hit by a picking ray.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelHit {
+    pub index: usize,
+    /// Distance along the ray, in millimetres.
+    pub t: f64,
+    pub point: Vec3,
+}
+
+/// Where a ray enters an axis-aligned box, if it does. `None` when the ray
+/// misses or the box is entirely behind the origin.
+pub fn ray_aabb(origin: Vec3, dir: Vec3, aabb: &Aabb) -> Option<f64> {
+    let mut t_enter = f64::NEG_INFINITY;
+    let mut t_exit = f64::INFINITY;
+    for axis in 0..3 {
+        let o = origin.component(axis);
+        let d = dir.component(axis);
+        let (lo, hi) = (aabb.min.component(axis), aabb.max.component(axis));
+        if d.abs() < 1e-12 {
+            if o < lo || o > hi {
+                return None;
+            }
+            continue;
+        }
+        let a = (lo - o) / d;
+        let b = (hi - o) / d;
+        let (near, far) = if a < b { (a, b) } else { (b, a) };
+        t_enter = t_enter.max(near);
+        t_exit = t_exit.min(far);
+    }
+    if t_enter > t_exit || t_exit < 0.0 {
+        return None;
+    }
+    Some(t_enter.max(0.0))
+}
+
+/// The panel under `cursor` (viewport pixels), nearest along the ray.
+///
+/// This is a world-space ray test, so it is correct for panels that are
+/// partially behind the camera, overlapped in screen space, or occluded by
+/// another panel. It is also the same test the drag plane uses.
+pub fn pick_panel_hit(
+    panels: &[Panel],
+    camera: &Camera,
+    viewport: (f64, f64),
+    cursor: (f64, f64),
+) -> Option<PanelHit> {
+    let (origin, dir) = camera.unproject(cursor, viewport)?;
+    let mut best: Option<PanelHit> = None;
+    for (index, panel) in panels.iter().enumerate() {
+        let Some(t) = ray_aabb(origin, dir, &panel.aabb()) else {
+            continue;
+        };
+        if best.is_none_or(|previous| t < previous.t - 1e-9) {
+            best = Some(PanelHit {
+                index,
+                t,
+                point: origin + dir * t,
+            });
+        }
+    }
+    best
 }
 
 /// Holds the hysteresis state so the main surface and nearest face do not
@@ -229,7 +292,12 @@ impl SurfaceTracker {
 
     /// The main surface, keeping the previous one while it is still within
     /// `angle_margin_degrees` of the best candidate's angle.
-    pub fn main_surface(&mut self, view: View, camera: &Camera, angle_margin_degrees: f64) -> ActiveSurface {
+    pub fn main_surface(
+        &mut self,
+        view: View,
+        camera: &Camera,
+        angle_margin_degrees: f64,
+    ) -> ActiveSurface {
         let view_direction = camera.view_direction();
         let candidates = active_surfaces(view, camera);
         let best = candidates
@@ -261,7 +329,12 @@ impl SurfaceTracker {
 
     /// The nearest face's normal axis, keeping the previous one while it is
     /// still within `angle_margin_degrees` of the best candidate.
-    pub fn tracked_nearest_face(&mut self, aabb: &Aabb, camera: &Camera, angle_margin_degrees: f64) -> Axis {
+    pub fn tracked_nearest_face(
+        &mut self,
+        aabb: &Aabb,
+        camera: &Camera,
+        angle_margin_degrees: f64,
+    ) -> Axis {
         let best = nearest_face(aabb, camera);
         match self.nearest_face {
             Some(previous) if previous == best => previous,
@@ -317,9 +390,75 @@ fn face_score(aabb: &Aabb, camera: &Camera, axis: Axis) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{Room, View};
+    use crate::document::{Material, Orientation, Room, View};
     use crate::geometry::{Aabb, Vec3};
     use crate::scene::camera::{Camera, VIEWPORT};
+
+    #[test]
+    fn a_ray_picks_the_panel_it_crosses() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        let mut panel = Panel::new(Vec3::new(2000.0, 1500.0, 1000.0), Orientation::LengthAlongX);
+        panel.material = Material::Chipboard;
+        let screen = camera
+            .project(Vec3::new(2000.0, 1500.0, 1000.0), VIEWPORT)
+            .unwrap();
+        let hit = pick_panel_hit(&[panel], &camera, VIEWPORT, screen).unwrap();
+        assert_eq!(hit.index, 0);
+        assert!(hit.t > 0.0);
+    }
+
+    #[test]
+    fn the_nearest_panel_wins() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Front, &room, VIEWPORT);
+        let mut far = Panel::new(Vec3::new(2000.0, 2500.0, 1000.0), Orientation::LengthAlongX);
+        far.position = Vec3::new(2000.0, 2500.0, 1000.0);
+        let mut near = Panel::new(Vec3::new(2000.0, 1000.0, 1000.0), Orientation::LengthAlongX);
+        near.position = Vec3::new(2000.0, 1000.0, 1000.0);
+        let screen = camera
+            .project(Vec3::new(2000.0, 1000.0, 1000.0), VIEWPORT)
+            .unwrap();
+        let hit = pick_panel_hit(&[far, near], &camera, VIEWPORT, screen).unwrap();
+        assert_eq!(hit.index, 1, "the panel nearer the camera is picked");
+    }
+
+    #[test]
+    fn a_ray_missing_every_panel_picks_nothing() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        let panel = Panel::new(Vec3::new(2000.0, 1500.0, 1000.0), Orientation::LengthAlongX);
+        assert!(pick_panel_hit(&[panel], &camera, VIEWPORT, (0.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn a_box_inside_the_ray_origin_is_a_hit_at_zero() {
+        let aabb = Aabb::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0));
+        assert_eq!(
+            ray_aabb(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), &aabb),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn a_box_behind_the_ray_is_not_picked() {
+        let aabb = Aabb::new(Vec3::new(-2.0, -1.0, -1.0), Vec3::new(-1.0, 1.0, 1.0));
+        assert_eq!(ray_aabb(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), &aabb), None);
+    }
+
+    #[test]
+    fn an_interior_camera_sees_the_far_wall_and_the_floor() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        camera.target = Vec3::new(1000.0, 1500.0, 1200.0);
+        camera.distance = 800.0;
+        camera.yaw = 0.0;
+        camera.pitch = 0.0;
+        let surfaces = visible_surfaces(&camera);
+        assert!(surfaces.contains(&ActiveSurface::Left));
+        assert!(surfaces.contains(&ActiveSurface::Floor));
+        assert!(!surfaces.contains(&ActiveSurface::Right));
+    }
 
     #[test]
     fn a_perspective_view_has_three_active_surfaces() {
@@ -336,10 +475,42 @@ mod tests {
     }
 
     #[test]
+    fn the_perspective_view_shows_the_far_surfaces() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        // The default perspective camera stands on the +X, -Y, +Z side, so
+        // the interior it looks into is bounded by x = 0, y = depth, z = 0.
+        assert_eq!(
+            active_surfaces(View::Perspective, &camera),
+            vec![
+                ActiveSurface::Left,
+                ActiveSurface::Front,
+                ActiveSurface::Floor
+            ]
+        );
+    }
+
+    #[test]
+    fn a_level_camera_uses_the_floor_and_the_far_wall() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Front, &room, VIEWPORT);
+        assert_eq!(
+            visible_surfaces(&camera),
+            [
+                ActiveSurface::Left,
+                ActiveSurface::Front,
+                ActiveSurface::Floor
+            ],
+            "a level camera must not fall back to the ceiling"
+        );
+    }
+
+    #[test]
     fn looking_up_replaces_the_floor_with_the_ceiling() {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let mut camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
-        camera.orbit(0.0, 2.5); // pitch far past horizontal, looking upward
+        camera.orbit(0.0, -3.0); // pitch far below horizontal: looking upward
+        assert!(camera.position().z < camera.target.z);
         let surfaces = active_surfaces(View::Perspective, &camera);
         assert!(surfaces.contains(&ActiveSurface::Ceiling));
         assert!(!surfaces.contains(&ActiveSurface::Floor));
@@ -349,32 +520,16 @@ mod tests {
     fn the_main_surface_has_the_smallest_angle_with_the_camera() {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let camera = Camera::for_view(View::Front, &room, VIEWPORT);
-        assert_eq!(main_surface(View::Front, &camera), ActiveSurface::Back);
+        assert_eq!(main_surface(View::Front, &camera), ActiveSurface::Front);
     }
 
     #[test]
-    fn a_ray_hits_the_surface_it_points_at() {
+    fn a_ray_through_the_hidden_near_wall_hits_the_visible_far_wall() {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let camera = Camera::for_view(View::Front, &room, VIEWPORT);
-        // A ray from outside the room, on the +Y side, pointing at -Y.
-        // It crosses the room's Front wall (y = depth = 3000) first.
-        let (surface, point) = pick_surface(
-            Vec3::new(1000.0, 5000.0, 1000.0),
-            Vec3::new(0.0, -1.0, 0.0),
-            &room,
-            View::Front,
-            &camera,
-        )
-        .unwrap();
-        assert_eq!(surface, ActiveSurface::Front);
-        assert!((point.y - 3000.0).abs() < 1.0, "the hit is on the front wall, got {point:?}");
-    }
-
-    #[test]
-    fn a_ray_hits_the_back_wall_when_it_points_at_it() {
-        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
-        let camera = Camera::for_view(View::Front, &room, VIEWPORT);
-        // A ray from the -Y side pointing at +Y hits the room's Back wall (y = 0).
+        // A ray from in front of the room points +Y. It passes through the
+        // hidden near wall (y = 0) and must hit the visible far wall
+        // (y = depth), because the near wall is not active.
         let (surface, point) = pick_surface(
             Vec3::new(1000.0, -1000.0, 1000.0),
             Vec3::new(0.0, 1.0, 0.0),
@@ -383,8 +538,29 @@ mod tests {
             &camera,
         )
         .unwrap();
-        assert_eq!(surface, ActiveSurface::Back);
-        assert!((point.y - 0.0).abs() < 1.0, "the hit is on the back wall, got {point:?}");
+        assert_eq!(surface, ActiveSurface::Front);
+        assert!(
+            (point.y - 3000.0).abs() < 1.0,
+            "the hit is on the far wall, got {point:?}"
+        );
+    }
+
+    #[test]
+    fn picking_returns_only_an_active_surface() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        let (surface, _) = pick_surface(
+            camera.position(),
+            camera.view_direction(),
+            &room,
+            View::Perspective,
+            &camera,
+        )
+        .expect("a ray through the room hits a surface");
+        assert!(
+            active_surfaces(View::Perspective, &camera).contains(&surface),
+            "picked a hidden surface: {surface:?}"
+        );
     }
 
     #[test]
@@ -404,10 +580,13 @@ mod tests {
 
         // A tiny camera movement that changes the raw smallest-angle winner
         // slightly must not change the reported surface.
-        let mut nudged = camera.clone();
+        let mut nudged = camera;
         nudged.orbit(0.001, 0.0);
         let second = tracker.main_surface(View::Perspective, &nudged, 5.0);
-        assert_eq!(first, second, "the main surface must be stable under small movements");
+        assert_eq!(
+            first, second,
+            "the main surface must be stable under small movements"
+        );
     }
 
     #[test]
@@ -417,26 +596,12 @@ mod tests {
         let mut tracker = SurfaceTracker::new();
         let first = tracker.main_surface(View::Perspective, &camera, 5.0);
 
-        let mut turned = camera.clone();
+        let mut turned = camera;
         turned.orbit(std::f64::consts::PI, 0.0);
         let second = tracker.main_surface(View::Perspective, &turned, 5.0);
-        assert_ne!(first, second, "a large camera movement must change the main surface");
-    }
-
-    #[test]
-    fn the_camera_never_passes_through_the_room_wall() {
-        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
-        let mut camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
-        // Zoom all the way in; the camera must stop outside the room.
-        for _ in 0..200 {
-            camera.zoom(0.5);
-        }
-        camera.constrain_to_room(&room);
-        let bounds = room.bounds();
-        assert!(
-            !bounds.contains(&Aabb::from_center_size(camera.position(), Vec3::new(1.0, 1.0, 1.0))),
-            "the camera must stay outside the room, got {:?}",
-            camera.position()
+        assert_ne!(
+            first, second,
+            "a large camera movement must change the main surface"
         );
     }
 }

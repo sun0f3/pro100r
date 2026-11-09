@@ -104,7 +104,10 @@ mod tests {
         let panel = Aabb::new(Vec3::new(1000.0, 0.0, 0.0), Vec3::new(1600.0, 400.0, 16.0));
         let neighbour = Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(400.0, 400.0, 16.0));
         let limits = limits_for_axis(&room, &panel, &[neighbour], 0, -1000.0);
-        assert_eq!(limits.min, 400.0, "the panel may touch the neighbour exactly");
+        assert_eq!(
+            limits.min, 400.0,
+            "the panel may touch the neighbour exactly"
+        );
     }
 
     #[test]
@@ -115,7 +118,10 @@ mod tests {
         let x = limits_for_axis(&room, &panel, &[neighbour], 0, 1000.0);
         let y = limits_for_axis(&room, &panel, &[neighbour], 1, 1000.0);
         assert_eq!(x.max, 600.0);
-        assert_eq!(y.max, 600.0, "the neighbour does not block movement along Y");
+        assert_eq!(
+            y.max, 600.0,
+            "the neighbour does not block movement along Y"
+        );
     }
 
     #[test]
@@ -128,6 +134,10 @@ mod tests {
         let behind = Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(400.0, 400.0, 16.0));
         let limits = limits_for_axis(&room, &panel, &[behind], 0, 10.0);
         assert_eq!(limits.min, 0.0);
-        assert_eq!(limits.max, 2000.0 - 600.0, "the neighbour behind must not cap the range");
+        assert_eq!(
+            limits.max,
+            2000.0 - 600.0,
+            "the neighbour behind must not cap the range"
+        );
     }
 }

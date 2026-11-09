@@ -1,5 +1,6 @@
 pub mod collision;
 pub mod command;
+#[allow(clippy::module_inception)]
 pub mod engine;
 pub mod movement;
 

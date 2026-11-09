@@ -92,10 +92,7 @@ impl Engine {
     /// Inserts the panel at the end and records `AddPanel`. Returns its index.
     pub fn add_panel(&mut self, panel: Panel) -> usize {
         let index = self.project.panels.len();
-        self.apply(Command::AddPanel {
-            index,
-            panel,
-        });
+        self.apply(Command::AddPanel { index, panel });
         index
     }
 
@@ -140,7 +137,10 @@ mod tests {
     #[test]
     fn adding_a_panel_increases_the_panel_count() {
         let mut e = engine();
-        let index = e.add_panel(Panel::new(Vec3::new(100.0, 100.0, 100.0), Orientation::LengthAlongX));
+        let index = e.add_panel(Panel::new(
+            Vec3::new(100.0, 100.0, 100.0),
+            Orientation::LengthAlongX,
+        ));
         assert_eq!(e.panels().len(), 1);
         assert_eq!(index, 0);
     }
@@ -187,7 +187,10 @@ mod tests {
         assert_eq!(p.length, 600.0);
         assert_eq!(p.width, 400.0);
         assert_eq!(p.thickness, 16.0);
-        assert_eq!(p.orientation, before.orientation, "undo restores the orientation");
+        assert_eq!(
+            p.orientation, before.orientation,
+            "undo restores the orientation"
+        );
         assert_eq!(p.material, Material::Chipboard);
         assert_eq!(p.color, before.color);
         assert_eq!(p.name, None);
@@ -197,12 +200,18 @@ mod tests {
     #[test]
     fn undo_restores_a_move_to_the_exact_previous_position() {
         let mut e = engine();
-        let index = e.add_panel(Panel::new(Vec3::new(100.0, 100.0, 100.0), Orientation::LengthAlongX));
+        let index = e.add_panel(Panel::new(
+            Vec3::new(100.0, 100.0, 100.0),
+            Orientation::LengthAlongX,
+        ));
         let before = e.panel(index).unwrap().position;
         let mut moved = e.panel(index).unwrap().clone();
         moved.position = Vec3::new(500.0, 100.0, 100.0);
         e.replace_panel(index, moved, EditKind::Move);
-        assert_eq!(e.panel(index).unwrap().position, Vec3::new(500.0, 100.0, 100.0));
+        assert_eq!(
+            e.panel(index).unwrap().position,
+            Vec3::new(500.0, 100.0, 100.0)
+        );
         assert!(e.undo());
         assert_eq!(e.panel(index).unwrap().position, before);
     }
@@ -239,7 +248,10 @@ mod tests {
         assert!(!e.can_undo());
         e.set_view(View::Top);
         assert_eq!(e.view(), View::Top);
-        assert!(!e.can_undo(), "view changes must not enter the undo history");
+        assert!(
+            !e.can_undo(),
+            "view changes must not enter the undo history"
+        );
     }
 
     #[test]
@@ -248,7 +260,10 @@ mod tests {
         assert!(!e.can_undo());
         e.set_collision_mode(CollisionMode::Advanced);
         assert_eq!(e.collision_mode(), CollisionMode::Advanced);
-        assert!(!e.can_undo(), "collision mode changes must not enter the undo history");
+        assert!(
+            !e.can_undo(),
+            "collision mode changes must not enter the undo history"
+        );
     }
 
     #[test]

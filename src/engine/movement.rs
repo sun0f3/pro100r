@@ -51,6 +51,7 @@ const TO_LIMIT: f64 = f64::MAX / 4.0;
 /// In Basic mode without bypass the move stops at the nearest valid boundary
 /// along the axis; with bypass or in Advanced mode the desired position is
 /// returned unchanged.
+#[allow(clippy::too_many_arguments)]
 pub fn move_along_axis(
     panel: &Panel,
     index: usize,
@@ -87,6 +88,7 @@ pub fn move_on_plane(
 
 /// Moves the panel as far as the constraints permit along `axis`, in the
 /// signed `direction`. The toolbar "move to limit" command.
+#[allow(clippy::too_many_arguments)]
 pub fn move_to_limit(
     panel: &Panel,
     index: usize,
@@ -98,7 +100,16 @@ pub fn move_to_limit(
     bypass: bool,
 ) -> Vec3 {
     let sign = if direction < 0.0 { -1.0 } else { 1.0 };
-    move_along_axis(panel, index, panels, room, axis, sign * TO_LIMIT, mode, bypass)
+    move_along_axis(
+        panel,
+        index,
+        panels,
+        room,
+        axis,
+        sign * TO_LIMIT,
+        mode,
+        bypass,
+    )
 }
 
 /// The resized panel along a room axis, or `None` when the dimension is
@@ -108,6 +119,7 @@ pub fn move_to_limit(
 /// Resize semantics: the panel's **min corner along the axis stays fixed**
 /// and the panel grows toward +axis. The face on the side the panel grows
 /// away from does not move; the panel's centre shifts by half the growth.
+#[allow(clippy::too_many_arguments)]
 pub fn resize_axis(
     panel: &Panel,
     index: usize,
@@ -231,7 +243,7 @@ fn dominant_axis_and_sign(v: Vec3) -> (Axis, f64) {
 mod tests {
     use super::*;
     use crate::document::Orientation;
-    use crate::engine::movement::{KeyboardMove, keyboard_move_axes};
+    use crate::engine::movement::{keyboard_move_axes, KeyboardMove};
     use crate::geometry::Vec3;
 
     #[test]
@@ -263,11 +275,22 @@ mod tests {
         let right = Vec3::new(1.0, 0.0, 0.0);
         let up = Vec3::new(0.0, 0.0, 1.0);
         // The front view looks along +Y, so screen-right is +X and screen-up is +Z.
-        assert_eq!(keyboard_move_axes(View::Front, right, up, KeyboardMove::Right), (Axis::X, 1.0));
-        assert_eq!(keyboard_move_axes(View::Front, right, up, KeyboardMove::Up), (Axis::Z, 1.0));
+        assert_eq!(
+            keyboard_move_axes(View::Front, right, up, KeyboardMove::Right),
+            (Axis::X, 1.0)
+        );
+        assert_eq!(
+            keyboard_move_axes(View::Front, right, up, KeyboardMove::Up),
+            (Axis::Z, 1.0)
+        );
         // The rear view looks along -Y, so screen-right is -X.
         assert_eq!(
-            keyboard_move_axes(View::Rear, Vec3::new(-1.0, 0.0, 0.0), up, KeyboardMove::Right),
+            keyboard_move_axes(
+                View::Rear,
+                Vec3::new(-1.0, 0.0, 0.0),
+                up,
+                KeyboardMove::Right
+            ),
             (Axis::X, -1.0)
         );
     }
@@ -284,9 +307,19 @@ mod tests {
         // stop with its max corner exactly at 1200, so its min corner is at 600
         // and its center is at 900.
         let result = move_along_axis(
-            &moving, 0, &panels, &room, Axis::X, 5000.0, CollisionMode::Basic, false,
+            &moving,
+            0,
+            &panels,
+            &room,
+            Axis::X,
+            5000.0,
+            CollisionMode::Basic,
+            false,
         );
-        assert_eq!(result.x, 900.0, "the panel stops exactly touching the neighbour");
+        assert_eq!(
+            result.x, 900.0,
+            "the panel stops exactly touching the neighbour"
+        );
     }
 
     #[test]
@@ -297,7 +330,14 @@ mod tests {
         // The panel (600 wide) stops with its max corner at the wall at X=1000,
         // so its center is at 1000 - 300 = 700.
         let result = move_along_axis(
-            &moving, 0, &panels, &room, Axis::X, 5000.0, CollisionMode::Basic, false,
+            &moving,
+            0,
+            &panels,
+            &room,
+            Axis::X,
+            5000.0,
+            CollisionMode::Basic,
+            false,
         );
         assert_eq!(result.x, 700.0, "the panel stops flush with the far wall");
     }
@@ -308,7 +348,14 @@ mod tests {
         let moving = Panel::new(Vec3::new(300.0, 500.0, 500.0), Orientation::LengthAlongX);
         let panels = vec![moving.clone()];
         let result = move_along_axis(
-            &moving, 0, &panels, &room, Axis::X, 5000.0, CollisionMode::Advanced, false,
+            &moving,
+            0,
+            &panels,
+            &room,
+            Axis::X,
+            5000.0,
+            CollisionMode::Advanced,
+            false,
         );
         assert_eq!(result.x, 5300.0);
     }
@@ -322,9 +369,19 @@ mod tests {
         moving.length = 600.0;
         let panels = vec![moving.clone(), neighbour];
         let result = move_along_axis(
-            &moving, 0, &panels, &room, Axis::X, 5000.0, CollisionMode::Basic, true,
+            &moving,
+            0,
+            &panels,
+            &room,
+            Axis::X,
+            5000.0,
+            CollisionMode::Basic,
+            true,
         );
-        assert_eq!(result.x, 5300.0, "the shift bypass suspends the collision check");
+        assert_eq!(
+            result.x, 5300.0,
+            "the shift bypass suspends the collision check"
+        );
     }
 
     #[test]
@@ -332,8 +389,20 @@ mod tests {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let moving = Panel::new(Vec3::new(300.0, 500.0, 500.0), Orientation::LengthAlongX);
         let panels = vec![moving.clone()];
-        let result = move_to_limit(&moving, 0, &panels, &room, Axis::X, 1.0, CollisionMode::Basic, false);
-        assert_eq!(result.x, 3700.0, "the panel travels until it hits the far wall");
+        let result = move_to_limit(
+            &moving,
+            0,
+            &panels,
+            &room,
+            Axis::X,
+            1.0,
+            CollisionMode::Basic,
+            false,
+        );
+        assert_eq!(
+            result.x, 3700.0,
+            "the panel travels until it hits the far wall"
+        );
     }
 
     #[test]
@@ -361,7 +430,17 @@ mod tests {
         let panel = Panel::new(Vec3::new(300.0, 500.0, 500.0), Orientation::LengthAlongX);
         let panels = vec![panel.clone()];
         // Thickness is locked by default.
-        assert!(resize_axis(&panel, 0, &panels, &room, Axis::Z, 8.0, CollisionMode::Basic, false).is_none());
+        assert!(resize_axis(
+            &panel,
+            0,
+            &panels,
+            &room,
+            Axis::Z,
+            8.0,
+            CollisionMode::Basic,
+            false
+        )
+        .is_none());
     }
 
     #[test]
@@ -370,7 +449,16 @@ mod tests {
         let mut panel = Panel::new(Vec3::new(300.0, 500.0, 500.0), Orientation::LengthAlongX);
         panel.locks.length = false;
         let panels = vec![panel.clone()];
-        let result = resize_axis(&panel, 0, &panels, &room, Axis::X, -600.0, CollisionMode::Basic, false);
+        let result = resize_axis(
+            &panel,
+            0,
+            &panels,
+            &room,
+            Axis::X,
+            -600.0,
+            CollisionMode::Basic,
+            false,
+        );
         assert!(result.is_none(), "a zero-length panel is not allowed");
         assert_eq!(panel.length, 600.0, "the original panel is untouched");
     }
@@ -381,11 +469,25 @@ mod tests {
         let mut panel = Panel::new(Vec3::new(300.0, 500.0, 500.0), Orientation::LengthAlongX);
         panel.locks.length = false;
         let panels = vec![panel.clone()];
-        let resized = resize_axis(&panel, 0, &panels, &room, Axis::X, 100.0, CollisionMode::Basic, false).unwrap();
+        let resized = resize_axis(
+            &panel,
+            0,
+            &panels,
+            &room,
+            Axis::X,
+            100.0,
+            CollisionMode::Basic,
+            false,
+        )
+        .unwrap();
         assert_eq!(resized.length, 700.0);
         // The min corner along X stays put (0); the panel grows toward +X, so
         // the centre moves by half the growth.
-        assert_eq!(resized.aabb().min.x, panel.aabb().min.x, "the opposite face is fixed");
+        assert_eq!(
+            resized.aabb().min.x,
+            panel.aabb().min.x,
+            "the opposite face is fixed"
+        );
         assert_eq!(resized.position.x, 300.0 + 50.0);
     }
 }

@@ -27,7 +27,11 @@ impl Room {
                 return Err(RoomError::NotAWholeMillimetre { value });
             }
         }
-        Ok(Room { width, depth, height })
+        Ok(Room {
+            width,
+            depth,
+            height,
+        })
     }
 
     /// The room's box, spanning the origin to the dimensions.
@@ -60,12 +64,18 @@ mod tests {
 
     #[test]
     fn room_rejects_dimensions_below_the_minimum() {
-        assert!(matches!(Room::new(99.0, 100.0, 100.0), Err(RoomError::TooSmall { .. })));
+        assert!(matches!(
+            Room::new(99.0, 100.0, 100.0),
+            Err(RoomError::TooSmall { .. })
+        ));
     }
 
     #[test]
     fn room_rejects_dimensions_above_the_maximum() {
-        assert!(matches!(Room::new(20001.0, 100.0, 100.0), Err(RoomError::TooLarge { .. })));
+        assert!(matches!(
+            Room::new(20001.0, 100.0, 100.0),
+            Err(RoomError::TooLarge { .. })
+        ));
     }
 
     #[test]

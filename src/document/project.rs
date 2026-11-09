@@ -1,5 +1,5 @@
-use crate::document::room::Room;
 use crate::document::panel::Panel;
+use crate::document::room::Room;
 
 /// The project: a named room and the panels placed in it. The live document
 /// is the triple `(Project, View, CollisionMode)` held by the engine; there

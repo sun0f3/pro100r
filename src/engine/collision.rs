@@ -75,7 +75,9 @@ impl EngineConflictReport {
             for conflict in conflicts_for(panel, i, panels, room, mode) {
                 match conflict.kind {
                     ConflictKind::OverlapsPanel => {
-                        let j = conflict.with.expect("an overlap conflict names its partner");
+                        let j = conflict
+                            .with
+                            .expect("an overlap conflict names its partner");
                         // Each overlapping pair is seen twice — once from
                         // each panel's own conflict list. Record it once,
                         // from the smaller index, so partner lists stay clean.
@@ -166,10 +168,7 @@ pub fn allowed_position(
         // A panel larger than the room yields an inverted range; clamp into
         // the ordered range so the movement still lands at a wall instead of
         // panicking.
-        let clamped = desired_corner.clamp(
-            limits.min.min(limits.max),
-            limits.min.max(limits.max),
-        );
+        let clamped = desired_corner.clamp(limits.min.min(limits.max), limits.min.max(limits.max));
         // Convert the clamped min corner back to a centre.
         let new_center = center.component(axis) + (clamped - aabb.min.component(axis));
         result = result.with_component(axis, new_center);
@@ -192,7 +191,9 @@ mod tests {
         let panels = vec![a, b];
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let conflicts = conflicts_for(&panels[1], 1, &panels, &room, CollisionMode::Advanced);
-        assert!(conflicts.iter().any(|c| matches!(c.kind, ConflictKind::OverlapsPanel)));
+        assert!(conflicts
+            .iter()
+            .any(|c| matches!(c.kind, ConflictKind::OverlapsPanel)));
     }
 
     #[test]
@@ -203,7 +204,9 @@ mod tests {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let conflicts = conflicts_for(&panels[1], 1, &panels, &room, CollisionMode::Advanced);
         assert!(
-            !conflicts.iter().any(|c| matches!(c.kind, ConflictKind::OverlapsPanel)),
+            !conflicts
+                .iter()
+                .any(|c| matches!(c.kind, ConflictKind::OverlapsPanel)),
             "panels that meet at an edge are not in conflict"
         );
     }
@@ -215,7 +218,9 @@ mod tests {
         let panels = vec![p];
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let conflicts = conflicts_for(&panels[0], 0, &panels, &room, CollisionMode::Advanced);
-        assert!(conflicts.iter().any(|c| matches!(c.kind, ConflictKind::OutsideRoom)));
+        assert!(conflicts
+            .iter()
+            .any(|c| matches!(c.kind, ConflictKind::OutsideRoom)));
     }
 
     #[test]
@@ -223,12 +228,18 @@ mod tests {
         // The panel's centre is at x=3700, so its max corner is exactly at the
         // room's x=4000 wall — flush, and therefore inside the room.
         let p = Panel::new(Vec3::new(3700.0, 1000.0, 1000.0), Orientation::LengthAlongX);
-        assert_eq!(p.aabb().max.x, 4000.0, "the fixture must be flush with the wall");
+        assert_eq!(
+            p.aabb().max.x,
+            4000.0,
+            "the fixture must be flush with the wall"
+        );
         let panels = vec![p];
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let conflicts = conflicts_for(&panels[0], 0, &panels, &room, CollisionMode::Advanced);
         assert!(
-            !conflicts.iter().any(|c| matches!(c.kind, ConflictKind::OutsideRoom)),
+            !conflicts
+                .iter()
+                .any(|c| matches!(c.kind, ConflictKind::OutsideRoom)),
             "a panel flush with the wall is inside the room"
         );
     }
@@ -263,7 +274,10 @@ mod tests {
         let panels = vec![p];
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let report = EngineConflictReport::build(&panels, &room, CollisionMode::Advanced);
-        let outside = report.outside_room.get(&0).expect("the panel is outside the room");
+        let outside = report
+            .outside_room
+            .get(&0)
+            .expect("the panel is outside the room");
         // The panel's centre is at x=-100 and it is 600 wide, so its box spans
         // x from -400 to 200. The part outside the room is x from -400 to 0.
         assert_eq!(outside.min.x, -400.0);
@@ -287,6 +301,10 @@ mod tests {
             Vec3::new(-100.0, 1000.0, 1000.0),
         );
         assert_eq!(allowed.x, 300.0, "the panel is moved back inside the room");
-        assert_eq!(allowed.x - 300.0, 0.0, "the panel's min corner sits on the wall");
+        assert_eq!(
+            allowed.x - 300.0,
+            0.0,
+            "the panel's min corner sits on the wall"
+        );
     }
 }

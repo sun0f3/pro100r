@@ -58,7 +58,11 @@ pub struct LocksFile {
 
 impl ProjectFile {
     /// The savable representation of the live document triple.
-    pub fn from_project(project: &Project, view: View, collision_mode: CollisionMode) -> ProjectFile {
+    pub fn from_project(
+        project: &Project,
+        view: View,
+        collision_mode: CollisionMode,
+    ) -> ProjectFile {
         ProjectFile {
             schema_version: SCHEMA_VERSION,
             name: project.name.clone(),
@@ -118,7 +122,9 @@ impl ProjectFile {
                 thickness: panel.locks.thickness,
             };
             if rebuilt.length <= 0.0 || rebuilt.width <= 0.0 || rebuilt.thickness <= 0.0 {
-                return Err(LoadError::Invalid(format!("panel {index} has a non-positive dimension")));
+                return Err(LoadError::Invalid(format!(
+                    "panel {index} has a non-positive dimension"
+                )));
             }
             project.panels.push(rebuilt);
         }

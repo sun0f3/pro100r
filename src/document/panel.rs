@@ -164,7 +164,9 @@ impl Panel {
     /// leaving the value unchanged on error.
     pub fn set_length(&mut self, value: f64) -> Result<(), DimensionError> {
         if self.locks.length {
-            return Err(DimensionError::Locked { dimension: "length" });
+            return Err(DimensionError::Locked {
+                dimension: "length",
+            });
         }
         Self::validate_positive(value)?;
         self.length = value;
@@ -186,7 +188,9 @@ impl Panel {
     /// leaving the value unchanged on error.
     pub fn set_thickness(&mut self, value: f64) -> Result<(), DimensionError> {
         if self.locks.thickness {
-            return Err(DimensionError::Locked { dimension: "thickness" });
+            return Err(DimensionError::Locked {
+                dimension: "thickness",
+            });
         }
         Self::validate_positive(value)?;
         self.thickness = value;
@@ -221,7 +225,10 @@ mod tests {
     fn panel_thickness_cannot_be_set_to_zero() {
         let mut p = Panel::new(Vec3::ZERO, Orientation::LengthAlongX);
         assert!(p.set_thickness(0.0).is_err());
-        assert_eq!(p.thickness, 16.0, "a rejected set must not change the value");
+        assert_eq!(
+            p.thickness, 16.0,
+            "a rejected set must not change the value"
+        );
     }
 
     #[test]

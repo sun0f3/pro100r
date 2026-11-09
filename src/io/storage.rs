@@ -73,8 +73,9 @@ pub fn save(project: &Project, view: View, mode: CollisionMode) -> Result<PathBu
 pub fn load(path: &Path) -> Result<(Project, View, CollisionMode), crate::io::schema::LoadError> {
     let json = std::fs::read_to_string(path)
         .map_err(|e| crate::io::schema::LoadError::Invalid(format!("cannot read the file: {e}")))?;
-    let file: ProjectFile = serde_json::from_str(&json)
-        .map_err(|e| crate::io::schema::LoadError::Invalid(format!("cannot parse the file: {e}")))?;
+    let file: ProjectFile = serde_json::from_str(&json).map_err(|e| {
+        crate::io::schema::LoadError::Invalid(format!("cannot parse the file: {e}"))
+    })?;
     file.into_project()
 }
 
@@ -99,7 +100,7 @@ pub fn list_recent(limit: usize) -> Vec<RecentProject> {
             })
         })
         .collect();
-    recent.sort_by(|a, b| b.modified.cmp(&a.modified));
+    recent.sort_by_key(|recent| std::cmp::Reverse(recent.modified));
     recent.truncate(limit);
     recent
 }
