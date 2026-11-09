@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::document::{CollisionMode, Panel, Room};
+pub use crate::document::CollisionMode;
+use crate::document::{Panel, Room};
 use crate::geometry::bounds::limits_for_axis;
 use crate::geometry::{Aabb, Vec3};
 

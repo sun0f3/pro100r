@@ -40,6 +40,16 @@ impl Vec3 {
         self.x * other.x + self.y * other.y + self.z * other.z
     }
 
+    /// Method form of `+`, for callers that prefer named operations.
+    pub fn add(self, other: Vec3) -> Vec3 {
+        self + other
+    }
+
+    /// Method form of `-`, for callers that prefer named operations.
+    pub fn sub(self, other: Vec3) -> Vec3 {
+        self - other
+    }
+
     /// The right-handed cross product `self × other`.
     pub fn cross(self, other: Vec3) -> Vec3 {
         Vec3::new(
