@@ -41,9 +41,15 @@ pub fn limits_for_axis(
         if !overlaps_on_other_axes(panel, other, axis) {
             continue;
         }
+        // A neighbour only blocks movement in the direction it stands in:
+        // the first valid boundary along the movement direction. A neighbour
+        // behind the panel does not cap a forward move, and one ahead does
+        // not cap a backward move.
         if movement >= 0.0 {
-            max = max.min(other.min.component(axis) - panel_size);
-        } else {
+            if other.min.component(axis) >= panel.min.component(axis) {
+                max = max.min(other.min.component(axis) - panel_size);
+            }
+        } else if other.max.component(axis) <= panel.max.component(axis) {
             min = min.max(other.max.component(axis));
         }
     }
@@ -110,5 +116,18 @@ mod tests {
         let y = limits_for_axis(&room, &panel, &[neighbour], 1, 1000.0);
         assert_eq!(x.max, 600.0);
         assert_eq!(y.max, 600.0, "the neighbour does not block movement along Y");
+    }
+
+    #[test]
+    fn a_neighbour_behind_the_panel_does_not_block_forward_movement() {
+        // Review Focus #5: the nearest valid boundary is the first limit hit
+        // along the movement direction. A neighbour to the LEFT of the panel
+        // is not a boundary ahead of a rightward move.
+        let room = Aabb::new(Vec3::ZERO, Vec3::new(2000.0, 1000.0, 1000.0));
+        let panel = Aabb::new(Vec3::new(1000.0, 0.0, 0.0), Vec3::new(1600.0, 400.0, 16.0));
+        let behind = Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(400.0, 400.0, 16.0));
+        let limits = limits_for_axis(&room, &panel, &[behind], 0, 10.0);
+        assert_eq!(limits.min, 0.0);
+        assert_eq!(limits.max, 2000.0 - 600.0, "the neighbour behind must not cap the range");
     }
 }
