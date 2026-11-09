@@ -1,11 +1,13 @@
 pub mod root;
 pub mod settings;
+pub mod startup;
 pub mod status_line;
 pub mod toolbar;
 pub mod viewport;
 
 pub use root::RootView;
 pub use settings::PanelSettingsState;
+pub use startup::StartupView;
 
 use crate::engine::Engine;
 use crate::engine::collision::EngineConflictReport;

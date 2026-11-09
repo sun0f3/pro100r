@@ -2,14 +2,23 @@ use crate::app::status_line::{StatusLine, status_text};
 use crate::app::toolbar::Toolbar;
 use crate::app::viewport::{Gesture, Viewport};
 use crate::app::{AppState, PanelSettingsState};
-use crate::document::{Axis, CollisionMode, Orientation, Panel};
-use crate::engine::movement::{KeyboardMove, MoveDirection, keyboard_move_axes, move_on_plane, move_to_limit};
+use crate::document::{Axis, CollisionMode, Orientation, Panel, Project, Room};
+use crate::engine::movement::{KeyboardMove, MoveDirection, keyboard_move_axes, move_on_plane, move_to_limit, resize_axis};
 use crate::engine::{EditKind, Engine};
 use crate::engine::collision::EngineConflictReport;
 use crate::geometry::Vec3;
 use crate::scene::camera::{Camera, VIEWPORT};
 use crate::scene::pick::{ActiveSurface, nearest_face};
 use gpui::{Context, Render, Window, div, prelude::*, Styled};
+
+/// A resize handle shown on the selected panel's nearest face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResizeHandle {
+    /// The room axis the handle resizes along.
+    pub axis: Axis,
+    /// The handle's world position (the centre of the face edge).
+    pub position: Vec3,
+}
 
 /// The editor root view: toolbar, 3D viewport, and status line.
 pub struct RootView {
@@ -302,6 +311,102 @@ impl RootView {
         self.state.fullscreen = !self.state.fullscreen;
     }
 
+    /// The resize handles of the selected panel: one per unlocked dimension
+    /// of the nearest camera-facing face, positioned on the camera-side
+    /// edge of that face. Recomputed on every call — the camera is part of
+    /// the input, so orbiting rebuilds them.
+    pub fn resize_handles(&self) -> Vec<ResizeHandle> {
+        let Some(index) = self.state.selected else { return Vec::new(); };
+        let Some(panel) = self.state.engine.panel(index) else { return Vec::new(); };
+        let aabb = panel.aabb();
+        let normal = nearest_face(&aabb, &self.state.camera);
+        let camera_position = self.state.camera.position();
+        let face_center = aabb.center();
+        normal
+            .other_two()
+            .into_iter()
+            .filter(|axis| !self.dimension_locked(panel, *axis))
+            .map(|axis| {
+                let index = axis.index();
+                // The handle sits on the edge of the face the camera is on:
+                // half the panel's extent along the axis, camera-side.
+                let half = aabb.size().component(index) / 2.0;
+                let toward_camera = camera_position.component(index) - face_center.component(index);
+                let side = if toward_camera >= 0.0 { 1.0 } else { -1.0 };
+                let normal_index = normal.index();
+                let mut position = face_center;
+                position = position.with_component(index, face_center.component(index) + side * half);
+                position = position.with_component(normal_index, {
+                    // On the face's plane: the face centre's normal coordinate
+                    // is the panel centre; use the face plane itself.
+                    if camera_position.component(normal_index) >= face_center.component(normal_index) {
+                        aabb.max.component(normal_index)
+                    } else {
+                        aabb.min.component(normal_index)
+                    }
+                });
+                ResizeHandle { axis, position }
+            })
+            .collect()
+    }
+
+    /// Whether the panel dimension running along `axis` is locked.
+    fn dimension_locked(&self, panel: &Panel, axis: Axis) -> bool {
+        if panel.axis_for_length() == axis {
+            panel.locks.length
+        } else if panel.axis_for_width() == axis {
+            panel.locks.width
+        } else {
+            panel.locks.thickness
+        }
+    }
+
+    /// Resizes the selected panel along a room axis through `resize_axis`
+    /// (undoable). Returns whether a resize was applied.
+    pub fn apply_resize(&mut self, axis: Axis, delta: f64) -> bool {
+        let Some(index) = self.state.selected else { return false; };
+        let Some(panel) = self.state.engine.panel(index).cloned() else { return false; };
+        let Some(resized) = resize_axis(
+            &panel,
+            index,
+            self.state.engine.panels(),
+            &self.state.engine.project().room,
+            axis,
+            delta,
+            self.state.engine.collision_mode(),
+            self.state.shift_held,
+        ) else {
+            return false;
+        };
+        self.state.engine.replace_panel(index, resized, EditKind::Resize);
+        self.refresh_conflicts();
+        true
+    }
+
+    /// Creates a new project with the given name and room dimensions,
+    /// replaces the engine (resetting the undo history), and refits the
+    /// camera to the new room. Returns a readable message when the room
+    /// dimensions are out of range.
+    pub fn new_project(
+        &mut self,
+        name: &str,
+        width: f64,
+        depth: f64,
+        height: f64,
+        viewport: (f64, f64),
+    ) -> Result<(), String> {
+        let room = Room::new(width, depth, height)
+            .map_err(|error| format!("Недопустимые размеры комнаты: {error:?}"))?;
+        self.state.engine = Engine::new(Project::new(name, room));
+        self.state.selected = None;
+        self.state.arming_add_panel = false;
+        self.state.settings = None;
+        self.state.camera = Camera::for_view(self.state.engine.view(), &room, viewport);
+        self.fitted_viewport = Some(viewport);
+        self.refresh_conflicts();
+        Ok(())
+    }
+
     /// Refits the camera when the viewport size changed (window resize).
     fn refit_if_resized(&mut self, window: &Window) {
         let size = window.viewport_size();
@@ -321,6 +426,7 @@ mod tests {
     use crate::engine::movement::{KeyboardMove, MoveDirection};
     use crate::geometry::Vec3;
     use crate::scene::pick::ActiveSurface;
+    use crate::scene::VIEWPORT;
 
     fn root() -> RootView {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
@@ -538,6 +644,135 @@ mod tests {
         r.undo();
         r.refresh_conflicts();
         assert_eq!(r.state.engine.panel(index).unwrap().position, before);
+    }
+
+    #[test]
+    fn a_locked_dimension_has_no_resize_handle() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0)).unwrap();
+        r.state.selected = Some(index);
+        let handles = r.resize_handles();
+        assert!(
+            !handles.iter().any(|h| h.axis == Axis::Z),
+            "the locked thickness must not produce a handle"
+        );
+    }
+
+    #[test]
+    fn an_unlocked_dimension_produces_a_resize_handle() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0)).unwrap();
+        r.state.selected = Some(index);
+        let handles = r.resize_handles();
+        assert!(handles.iter().any(|h| h.axis == Axis::X), "the unlocked length must produce a handle");
+        assert!(handles.iter().any(|h| h.axis == Axis::Y), "the unlocked width must produce a handle");
+    }
+
+    #[test]
+    fn the_resize_handles_follow_the_camera() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0)).unwrap();
+        r.state.selected = Some(index);
+        let before = r.resize_handles();
+        // Orbit the camera to the opposite side; the handles are rebuilt on
+        // the camera-facing edges, so their positions change.
+        r.state.camera.orbit(std::f64::consts::PI, 0.0);
+        let after = r.resize_handles();
+        assert_ne!(before.len(), 0, "there must be handles to begin with");
+        assert_ne!(
+            before.iter().map(|h| h.position).collect::<Vec<_>>(),
+            after.iter().map(|h| h.position).collect::<Vec<_>>(),
+            "the handles must be rebuilt when the camera moves"
+        );
+    }
+
+    #[test]
+    fn shift_bypasses_the_collision_check_during_a_resize() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        r.state.selected = Some(index);
+        // A neighbour immediately to the right blocks a resize in Basic mode.
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1600.0, 1000.0, 0.0)).unwrap();
+        r.state.selected = Some(index);
+        let blocked = r.apply_resize(Axis::X, 5000.0);
+        let after_blocked = r.state.engine.panel(index).unwrap().length;
+
+        // With Shift held the resize may pass the neighbour.
+        r.state.shift_held = true;
+        let bypassed = r.apply_resize(Axis::X, 5000.0);
+        assert!(bypassed, "the shift bypass should allow the resize");
+        assert!(
+            r.state.engine.panel(index).unwrap().length > after_blocked,
+            "the bypassed resize grew past the limit"
+        );
+        // The conflict persists after Shift is released.
+        r.state.shift_held = false;
+        r.refresh_conflicts();
+        assert!(
+            r.state.conflicts.conflicting.contains(&index),
+            "the conflict must remain after Shift is released"
+        );
+    }
+
+    #[test]
+    fn resizing_keeps_the_opposite_face_fixed_and_preserves_the_orientation() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        r.state.selected = Some(index);
+        let before = r.state.engine.panel(index).unwrap().clone();
+        assert!(r.apply_resize(Axis::X, 100.0));
+        let after = r.state.engine.panel(index).unwrap();
+        assert_eq!(after.orientation, before.orientation, "resize preserves the orientation");
+        assert_eq!(after.length, before.length + 100.0);
+        // The min corner along X stays fixed; the panel grows toward +X.
+        assert_eq!(after.aabb().min.x, before.aabb().min.x, "the opposite face is fixed");
+        assert_eq!(after.position.x, before.position.x + 50.0, "the centre moves by half the growth");
+    }
+
+    #[test]
+    fn resizing_in_basic_mode_stops_at_a_neighbour() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        r.state.selected = Some(index);
+        // A neighbour immediately to the right.
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1600.0, 1000.0, 0.0)).unwrap();
+        r.state.selected = Some(index);
+        r.apply_resize(Axis::X, 5000.0);
+        let after = r.state.engine.panel(index).unwrap();
+        assert!(after.length < 5000.0, "the resize stopped at a limit, got {}", after.length);
+    }
+
+    #[test]
+    fn fullscreen_toggles() {
+        let mut r = root();
+        assert!(!r.state.fullscreen);
+        r.toggle_fullscreen();
+        assert!(r.state.fullscreen);
+        r.toggle_fullscreen();
+        assert!(!r.state.fullscreen);
+    }
+
+    #[test]
+    fn opening_a_new_project_fits_the_camera_to_its_room() {
+        let mut r = root();
+        r.new_project("Кухня", 5000.0, 4000.0, 3000.0, VIEWPORT).unwrap();
+        let room = r.state.engine.project().room;
+        assert_eq!(room.width, 5000.0);
+        assert_eq!(room.depth, 4000.0);
+        assert_eq!(room.height, 3000.0);
+
+        // The camera frames the whole room.
+        for corner in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(5000.0, 4000.0, 3000.0),
+            Vec3::new(5000.0, 0.0, 0.0),
+            Vec3::new(0.0, 4000.0, 3000.0),
+        ] {
+            let screen = r.state.camera.project(corner, VIEWPORT)
+                .unwrap_or_else(|| panic!("corner {corner:?} must be visible"));
+            assert!(screen.0 >= 0.0 && screen.0 <= VIEWPORT.0, "corner {corner:?} is off-screen");
+            assert!(screen.1 >= 0.0 && screen.1 <= VIEWPORT.1, "corner {corner:?} is off-screen");
+        }
     }
 }
 

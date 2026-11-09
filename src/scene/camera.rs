@@ -117,8 +117,10 @@ impl Camera {
     /// that every corner of the room projects inside the viewport.
     ///
     /// The fit uses the room's bounding sphere against the smaller of the
-    /// two half-angles, which guarantees every corner lands inside the
-    /// viewport for ANY camera direction, aspect ratio included.
+    /// two half-angles. The sphere subtends a half-angle of asin(r/d) from
+    /// the camera, so d ≥ r / sin(min half-angle) keeps every point of the
+    /// sphere — every room corner — inside the frustum, for ANY camera
+    /// direction and aspect ratio.
     pub fn fit_room(&mut self, room: &Room, viewport: (f64, f64)) {
         self.target = room.bounds().center();
         let bounds = room.bounds();
@@ -127,7 +129,7 @@ impl Camera {
         let aspect = viewport.0 / viewport.1;
         let fov_h = 2.0 * ((fov_v / 2.0).tan() * aspect).atan();
         let min_half_angle = fov_v.min(fov_h) / 2.0;
-        self.distance = (half_diagonal / min_half_angle.tan()) * 1.05; // 5% margin
+        self.distance = (half_diagonal / min_half_angle.sin()) * 1.05; // 5% margin
     }
 
     /// World point → screen pixels. The screen origin is the TOP-LEFT

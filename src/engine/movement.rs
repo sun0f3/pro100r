@@ -212,10 +212,14 @@ pub fn keyboard_move_axes(view: View, right: Vec3, up: Vec3, dir: KeyboardMove) 
 }
 
 /// The axis of the vector's dominant component, with that component's sign.
+/// Near-ties (within 1e-9, e.g. the 45°-azimuth perspective camera) resolve
+/// in favour of X, then Y — a deterministic convention pinned by the
+/// keyboard-movement test.
 fn dominant_axis_and_sign(v: Vec3) -> (Axis, f64) {
-    let (axis, value) = if v.x.abs() >= v.y.abs() && v.x.abs() >= v.z.abs() {
+    let (ax, ay, az) = (v.x.abs(), v.y.abs(), v.z.abs());
+    let (axis, value) = if ax >= az && ax >= ay - 1e-9 {
         (Axis::X, v.x)
-    } else if v.y.abs() >= v.z.abs() {
+    } else if ay >= az {
         (Axis::Y, v.y)
     } else {
         (Axis::Z, v.z)
