@@ -11,22 +11,32 @@ pub enum Material {
 }
 
 /// The panel's orientation relative to the room: the room axis the material
-/// texture (and therefore the panel's `length`) runs along.
+/// texture (and therefore the panel's `length`) runs along, plus which of
+/// the other two axes carries the width.
 ///
 /// Mapping — the single source of truth for `size_along`, `aabb`,
 /// `axis_for_length`, `axis_for_width`, and `axis_for_thickness`:
 ///
-/// | Orientation      | length along | width along | thickness along |
-/// |------------------|--------------|-------------|-----------------|
-/// | `LengthAlongX`   | X            | Y           | Z               |
-/// | `LengthAlongY`   | Y            | X           | Z               |
-/// | `LengthAlongZ`   | Z            | X           | Y               |
+/// | Orientation              | length along | width along | thickness along |
+/// |--------------------------|--------------|-------------|-----------------|
+/// | `LengthAlongX`           | X            | Y           | Z               |
+/// | `LengthAlongY`           | Y            | X           | Z               |
+/// | `LengthAlongZ`           | Z            | X           | Y               |
+/// | `LengthAlongYWidthAlongZ`| Y            | Z           | X               |
+/// | `LengthAlongZWidthAlongY`| Z            | Y           | X               |
+///
+/// The last two variants complete the rotation space so a panel can lie
+/// parallel to ANY room surface: placing a panel on the left/right walls
+/// requires its thickness to run along X, which the first three variants
+/// cannot express.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub enum Orientation {
     LengthAlongX,
     LengthAlongY,
     LengthAlongZ,
+    LengthAlongYWidthAlongZ,
+    LengthAlongZWidthAlongY,
 }
 
 /// One independent lock per panel dimension. A locked dimension cannot be
@@ -110,6 +120,8 @@ impl Panel {
             Orientation::LengthAlongX => (self.length, self.width, self.thickness),
             Orientation::LengthAlongY => (self.width, self.length, self.thickness),
             Orientation::LengthAlongZ => (self.width, self.thickness, self.length),
+            Orientation::LengthAlongYWidthAlongZ => (self.thickness, self.length, self.width),
+            Orientation::LengthAlongZWidthAlongY => (self.thickness, self.width, self.length),
         }
     }
 
@@ -123,8 +135,8 @@ impl Panel {
     pub fn axis_for_length(&self) -> Axis {
         match self.orientation {
             Orientation::LengthAlongX => Axis::X,
-            Orientation::LengthAlongY => Axis::Y,
-            Orientation::LengthAlongZ => Axis::Z,
+            Orientation::LengthAlongY | Orientation::LengthAlongYWidthAlongZ => Axis::Y,
+            Orientation::LengthAlongZ | Orientation::LengthAlongZWidthAlongY => Axis::Z,
         }
     }
 
@@ -134,15 +146,17 @@ impl Panel {
             Orientation::LengthAlongX => Axis::Y,
             Orientation::LengthAlongY => Axis::X,
             Orientation::LengthAlongZ => Axis::X,
+            Orientation::LengthAlongYWidthAlongZ => Axis::Z,
+            Orientation::LengthAlongZWidthAlongY => Axis::Y,
         }
     }
 
     /// The room axis the panel's thickness runs along.
     pub fn axis_for_thickness(&self) -> Axis {
         match self.orientation {
-            Orientation::LengthAlongX => Axis::Z,
-            Orientation::LengthAlongY => Axis::Z,
+            Orientation::LengthAlongX | Orientation::LengthAlongY => Axis::Z,
             Orientation::LengthAlongZ => Axis::Y,
+            Orientation::LengthAlongYWidthAlongZ | Orientation::LengthAlongZWidthAlongY => Axis::X,
         }
     }
 
@@ -262,5 +276,19 @@ mod tests {
         assert_eq!(b.center(), Vec3::new(1000.0, 500.0, 100.0));
         assert_eq!(b.min, Vec3::new(700.0, 300.0, 92.0));
         assert_eq!(b.max, Vec3::new(1300.0, 700.0, 108.0));
+    }
+
+    #[test]
+    fn wall_orientations_put_the_thickness_along_x() {
+        // The two wall orientations complete the rotation space so a panel
+        // can lie parallel to the left/right room walls: thickness along X.
+        for orientation in [
+            Orientation::LengthAlongYWidthAlongZ,
+            Orientation::LengthAlongZWidthAlongY,
+        ] {
+            let p = Panel::new(Vec3::new(0.0, 0.0, 0.0), orientation);
+            assert_eq!(p.axis_for_thickness(), Axis::X, "{orientation:?}");
+            assert_eq!(p.aabb().size().x, 16.0, "{orientation:?}");
+        }
     }
 }
