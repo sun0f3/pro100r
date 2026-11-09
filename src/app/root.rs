@@ -2,7 +2,8 @@ use crate::app::status_line::{StatusLine, status_text};
 use crate::app::toolbar::Toolbar;
 use crate::app::viewport::{Gesture, Viewport};
 use crate::app::{AppState, PanelSettingsState};
-use crate::document::{Axis, Orientation, Panel};
+use crate::document::{Axis, CollisionMode, Orientation, Panel};
+use crate::engine::movement::{KeyboardMove, MoveDirection, keyboard_move_axes, move_on_plane, move_to_limit};
 use crate::engine::{EditKind, Engine};
 use crate::engine::collision::EngineConflictReport;
 use crate::geometry::Vec3;
@@ -19,6 +20,8 @@ pub struct RootView {
     /// The viewport size the camera was last fitted to, so the camera
     /// refits when the window is resized but not on every frame.
     fitted_viewport: Option<(f64, f64)>,
+    /// The keyboard focus handle, created once on the first render.
+    focus_handle: Option<gpui::FocusHandle>,
 }
 
 impl RootView {
@@ -42,6 +45,7 @@ impl RootView {
             },
             interaction: Gesture::None,
             fitted_viewport: None,
+            focus_handle: None,
         }
     }
 
@@ -165,6 +169,139 @@ impl RootView {
         raw.with_component(normal.index(), 0.0)
     }
 
+    /// The toolbar movement command: acts along the room's fixed axis and
+    /// continues to the limit.
+    pub fn move_selected(&mut self, direction: MoveDirection) {
+        let Some(index) = self.state.selected else { return; };
+        let Some(panel) = self.state.engine.panel(index).cloned() else { return; };
+        let (axis, sign) = direction.axis_and_sign();
+        let room = self.state.engine.project().room;
+        let moved = move_to_limit(
+            &panel,
+            index,
+            self.state.engine.panels(),
+            &room,
+            axis,
+            sign,
+            self.state.engine.collision_mode(),
+            self.state.shift_held,
+        );
+        let mut panel = panel;
+        panel.position = moved;
+        self.state.engine.replace_panel(index, panel, EditKind::Move);
+        self.refresh_conflicts();
+    }
+
+    /// The keyboard movement command: 1 mm per step in the main plane of
+    /// the current view. The step changes exactly one room axis.
+    pub fn move_selected_by(&mut self, dir: KeyboardMove) {
+        let Some(index) = self.state.selected else { return; };
+        let Some(panel) = self.state.engine.panel(index).cloned() else { return; };
+        let (right, up) = self.state.camera.screen_basis();
+        let (axis, sign) = keyboard_move_axes(self.state.engine.view(), right, up, dir);
+        let delta = Vec3::ZERO.with_component(axis.index(), sign); // 1 mm
+        let room = self.state.engine.project().room;
+        let moved = move_on_plane(
+            &panel,
+            index,
+            self.state.engine.panels(),
+            &room,
+            delta,
+            self.state.engine.collision_mode(),
+            self.state.shift_held,
+        );
+        let mut panel = panel;
+        panel.position = moved;
+        self.state.engine.replace_panel(index, panel, EditKind::Move);
+        self.refresh_conflicts();
+    }
+
+    /// Toggles Basic/Advanced collision mode. NOT recorded in history.
+    pub fn toggle_collision_mode(&mut self) {
+        let mode = match self.state.engine.collision_mode() {
+            CollisionMode::Basic => CollisionMode::Advanced,
+            CollisionMode::Advanced => CollisionMode::Basic,
+        };
+        self.state.engine.set_collision_mode(mode);
+        self.refresh_conflicts();
+    }
+
+    /// Deletes the selected panel. Undoable; no confirmation needed.
+    pub fn delete_selected(&mut self) {
+        if let Some(index) = self.state.selected.take() {
+            if self.state.engine.delete_panel(index) {
+                self.refresh_conflicts();
+            }
+        }
+    }
+
+    /// Undo the last edit.
+    pub fn undo(&mut self) {
+        if self.state.engine.undo() {
+            self.refresh_conflicts();
+        }
+    }
+
+    /// Redo the last undone edit.
+    pub fn redo(&mut self) {
+        if self.state.engine.redo() {
+            self.refresh_conflicts();
+        }
+    }
+
+    /// Saves the project. The storage wiring lands with the recovery task;
+    /// until then it reports the status line.
+    pub fn save(&mut self) -> Result<(), String> {
+        self.state.status_message = Some("Saving is not wired yet".to_string());
+        Ok(())
+    }
+
+    /// The keyboard map, applied to every key down/up on the root view.
+    ///
+    /// Key decision (the spec assigns D to both movement and deletion):
+    /// D moves the panel RIGHT, matching the WASD convention and story 49's
+    /// screen-aligned movement; deletion happens on Delete/Backspace (and
+    /// the toolbar button), which keeps both stories satisfiable.
+    fn on_key(&mut self, key: &str, modifiers: &gpui::Modifiers) {
+        // Shift tracking drives the collision bypass for the duration of a
+        // gesture.
+        self.state.shift_held = modifiers.shift;
+        // Guarded (modified) arms come first: a plain "s" arm would swallow
+        // cmd+s otherwise.
+        match key {
+            "z" if modifiers.platform && modifiers.shift => self.redo(),
+            "z" if modifiers.platform => self.undo(),
+            "s" if modifiers.platform => {
+                let _ = self.save();
+            }
+            "w" => self.move_selected_by(KeyboardMove::Up),
+            "s" => self.move_selected_by(KeyboardMove::Down),
+            "a" => self.move_selected_by(KeyboardMove::Left),
+            "d" => self.move_selected_by(KeyboardMove::Right),
+            "up" => self.move_selected_by(KeyboardMove::Up),
+            "down" => self.move_selected_by(KeyboardMove::Down),
+            "left" => self.move_selected_by(KeyboardMove::Left),
+            "right" => self.move_selected_by(KeyboardMove::Right),
+            "i" if !modifiers.control && !modifiers.platform => self.toggle_collision_mode(),
+            "delete" | "backspace" => self.delete_selected(),
+            "f11" => self.toggle_fullscreen(),
+            "escape" => {
+                if self.state.settings.is_some() {
+                    self.cancel_settings();
+                } else if self.state.fullscreen {
+                    self.toggle_fullscreen();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Toggles fullscreen mode: hides the surrounding interface. Escape
+    /// restores it.
+    pub fn toggle_fullscreen(&mut self) {
+        self.state.fullscreen = !self.state.fullscreen;
+    }
+
     /// Refits the camera when the viewport size changed (window resize).
     fn refit_if_resized(&mut self, window: &Window) {
         let size = window.viewport_size();
@@ -179,8 +316,9 @@ impl RootView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{Axis, Material, Project, Room};
+    use crate::document::{Axis, CollisionMode, Material, Project, Room};
     use crate::engine::Engine;
+    use crate::engine::movement::{KeyboardMove, MoveDirection};
     use crate::geometry::Vec3;
     use crate::scene::pick::ActiveSurface;
 
@@ -325,11 +463,105 @@ mod tests {
         assert_ne!(delta.x, 0.0, "the in-plane axes do change");
         assert_ne!(delta.y, 0.0, "the in-plane axes do change");
     }
+
+    #[test]
+    fn keyboard_movement_steps_one_millimetre() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        let before = r.state.engine.panel(index).unwrap().position;
+        r.move_selected_by(KeyboardMove::Right);
+        let after = r.state.engine.panel(index).unwrap().position;
+        assert!((after.x - before.x - 1.0).abs() < 1e-9, "moved {before:?} -> {after:?}");
+    }
+
+    #[test]
+    fn toolbar_movement_continues_to_the_limit() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        r.move_selected(MoveDirection::Right);
+        let p = r.state.engine.panel(index).unwrap().position;
+        assert!(p.x > 1000.0, "the panel travelled until it hit a limit, got {p:?}");
+    }
+
+    #[test]
+    fn moving_with_shift_bypasses_the_collision_check() {
+        let mut r = root();
+        // Two overlapping panels.
+        let first = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        // The placement selects the newest panel; move the first one.
+        r.state.selected = Some(first);
+        r.state.shift_held = true;
+        let before = r.state.engine.panel(first).unwrap().position;
+        r.move_selected_by(KeyboardMove::Right);
+        let after = r.state.engine.panel(first).unwrap().position;
+        assert!((after.x - before.x - 1.0).abs() < 1e-9, "shift bypassed the check");
+        // The conflict remains after Shift is released.
+        r.state.shift_held = false;
+        r.refresh_conflicts();
+        assert!(r.state.conflicts.conflicting.contains(&first));
+    }
+
+    #[test]
+    fn toggling_the_collision_mode_does_not_enter_the_history() {
+        let mut r = root();
+        assert!(!r.state.engine.can_undo());
+        r.toggle_collision_mode();
+        assert_eq!(r.state.engine.collision_mode(), CollisionMode::Advanced);
+        assert!(!r.state.engine.can_undo());
+    }
+
+    #[test]
+    fn deleting_the_selected_panel_removes_it_and_undo_restores_it() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        r.state.selected = Some(index);
+        r.delete_selected();
+        assert_eq!(r.state.engine.panels().len(), 0);
+        r.undo();
+        assert_eq!(r.state.engine.panels().len(), 1);
+    }
+
+    #[test]
+    fn undoing_a_conflicting_move_restores_the_position_and_clears_the_conflict() {
+        let mut r = root();
+        let index = r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0)).unwrap();
+        // The placement selects the newest panel; move the first one.
+        r.state.selected = Some(index);
+        let before = r.state.engine.panel(index).unwrap().position;
+        r.state.shift_held = true;
+        r.move_selected_by(KeyboardMove::Right);
+        r.state.shift_held = false;
+        r.refresh_conflicts();
+        assert!(r.state.conflicts.conflicting.contains(&index));
+        r.undo();
+        r.refresh_conflicts();
+        assert_eq!(r.state.engine.panel(index).unwrap().position, before);
+    }
 }
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refit_if_resized(window);
+        let focus_handle = self
+            .focus_handle
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        window.focus(&focus_handle, cx);
+        let keyboard = {
+            let handle = focus_handle.clone();
+            div()
+                .track_focus(&handle)
+                .key_context("root")
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _window, _cx| {
+                    this.on_key(&event.keystroke.key, &event.keystroke.modifiers);
+                }))
+                .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, _cx| {
+                    // Shift released: the bypass ends with the gesture.
+                    this.state.shift_held = event.keystroke.modifiers.shift;
+                }))
+        };
         let viewport = Viewport::new(&self.state, cx);
         let shell = if self.state.fullscreen {
             // Fullscreen hides the surrounding interface entirely.
@@ -343,6 +575,7 @@ impl Render for RootView {
                 .child(viewport)
                 .child(StatusLine::new(&self.state))
         };
+        let shell = keyboard.size_full().child(shell);
         if self.state.settings.is_some() {
             // The settings modal overlays the scene.
             shell.child(crate::app::settings::modal(self, cx))

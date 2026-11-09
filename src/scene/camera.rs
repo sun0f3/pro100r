@@ -61,9 +61,12 @@ impl Camera {
                 yaw = -std::f64::consts::FRAC_PI_2;
                 pitch = -PITCH_LIMIT;
             }
-            // Perspective: an isometric-like orbit above the front-right corner.
+            // Perspective: an isometric-like orbit from the room's
+            // front-right corner (the Front view's right side), looking
+            // down. The yaw sign is pinned by the keyboard-movement test:
+            // screen-right's dominant axis must be +X.
             View::Perspective => {
-                yaw = std::f64::consts::FRAC_PI_4;
+                yaw = -std::f64::consts::FRAC_PI_4;
                 pitch = 0.5;
             }
         }

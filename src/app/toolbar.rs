@@ -1,7 +1,10 @@
 use crate::app::AppState;
 use crate::app::root::RootView;
 use crate::document::View;
-use gpui::{ClickEvent, Context, Div, Stateful, StatefulInteractiveElement, div, prelude::*, rgb, Styled};
+use crate::engine::movement::MoveDirection;
+use gpui::{
+    ClickEvent, Context, Div, Stateful, StatefulInteractiveElement, div, prelude::*, rgb, Styled,
+};
 
 /// The toolbar: Add Panel, delete, movement commands, view commands, the
 /// collision-mode label, save, and fullscreen.
@@ -32,14 +35,39 @@ impl Toolbar {
             ),
         );
 
-        // Delete: enabled when a panel is selected (wired to
-        // delete_selected by the movement-controls task).
-        row = row.child(disabled_button("Delete"));
+        // Delete: enabled when a panel is selected.
+        let delete_enabled = state.selected.is_some();
+        row = row.child(
+            if delete_enabled {
+                enabled_row(
+                    "Delete",
+                    cx.listener(|this, _event, _window, _cx| {
+                        this.delete_selected();
+                    }),
+                )
+                .into_any_element()
+            } else {
+                disabled_row("Delete").into_any_element()
+            },
+        );
 
         // Movement: six world-aligned commands, labels adapting to the view.
-        // Wired to the room-axis movement commands by the movement task.
-        for label in movement_labels(state) {
-            row = row.child(disabled_button(label));
+        let move_enabled = state.selected.is_some();
+        for (position, label) in movement_labels(state) {
+            let direction = position;
+            row = row.child(
+                if move_enabled {
+                    enabled_row(
+                        label,
+                        cx.listener(move |this, _event, _window, _cx| {
+                            this.move_selected(direction);
+                        }),
+                    )
+                    .into_any_element()
+                } else {
+                    disabled_row(label).into_any_element()
+                },
+            );
         }
 
         // View commands.
@@ -98,14 +126,27 @@ impl Toolbar {
     }
 }
 
-/// The movement buttons' labels for the current view. The labels adapt to
-/// the view while the actions stay world-aligned (the mapping lands with
-/// the movement task).
-fn movement_labels(state: &AppState) -> [&'static str; 6] {
+/// The movement buttons' labels for the current view, each paired with its
+/// world-aligned direction. The labels adapt to the view while the actions
+/// stay world-aligned.
+fn movement_labels(state: &AppState) -> [(MoveDirection, &'static str); 6] {
     match state.engine.view() {
-        View::Top => ["Back", "Forward", "Left", "Right", "Up", "Down"],
-        View::Bottom => ["Forward", "Back", "Left", "Right", "Up", "Down"],
-        _ => ["Forward", "Back", "Left", "Right", "Up", "Down"],
+        View::Top => [
+            (MoveDirection::Backward, "Back"),
+            (MoveDirection::Forward, "Forward"),
+            (MoveDirection::Left, "Left"),
+            (MoveDirection::Right, "Right"),
+            (MoveDirection::Up, "Up"),
+            (MoveDirection::Down, "Down"),
+        ],
+        _ => [
+            (MoveDirection::Forward, "Forward"),
+            (MoveDirection::Backward, "Back"),
+            (MoveDirection::Left, "Left"),
+            (MoveDirection::Right, "Right"),
+            (MoveDirection::Up, "Up"),
+            (MoveDirection::Down, "Down"),
+        ],
     }
 }
 
@@ -142,4 +183,26 @@ fn disabled_button(label: &str) -> Div {
         .text_color(rgb(0x6a727c))
         .rounded_sm()
         .child(label.to_string())
+}
+
+/// An enabled row button: same look, live handler.
+fn enabled_row(
+    label: &str,
+    on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(format!("row-{label}"))
+        .px_2()
+        .py_0p5()
+        .bg(rgb(0x2a2f38))
+        .text_color(rgb(0xd8dde2))
+        .rounded_sm()
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label.to_string())
+}
+
+/// A disabled row button: dimmed, inert.
+fn disabled_row(label: &str) -> Div {
+    disabled_button(label)
 }
