@@ -16,7 +16,7 @@ impl Room {
     /// Validates every dimension: a whole number of millimetres within
     /// `MIN_DIMENSION..=MAX_DIMENSION`.
     pub fn new(width: f64, depth: f64, height: f64) -> Result<Room, RoomError> {
-        for (name, value) in [("width", width), ("depth", depth), ("height", height)] {
+        for value in [width, depth, height] {
             if value < Self::MIN_DIMENSION {
                 return Err(RoomError::TooSmall { value });
             }
