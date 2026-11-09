@@ -1,4 +1,4 @@
-use crate::document::{CollisionMode, Material, Orientation, Panel, Project, Room, View};
+use crate::document::{CollisionMode, Panel, Project, View};
 use crate::engine::command::{Command, EditKind, History};
 
 /// The engine: owns the live document — the project, the current view, and
@@ -129,6 +129,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::{Material, Orientation, Room};
     use crate::geometry::Vec3;
 
     fn engine() -> Engine {
