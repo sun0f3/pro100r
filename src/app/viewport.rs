@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::app::root::RootView;
+use crate::app::root::{ResizeHandle, RootView};
 use crate::app::AppState;
 use crate::document::Panel;
 use crate::engine::movement::move_on_plane;
@@ -20,6 +20,12 @@ use gpui::{
 /// How far the pointer may travel between press and release and still count
 /// as a click rather than a drag, in pixels.
 const CLICK_SLOP: f64 = 3.0;
+
+/// How close the pointer must be to a corner handle, in pixels, to grab it.
+const HANDLE_HIT_RADIUS: f64 = 9.0;
+
+/// The painted size of a corner handle, in pixels.
+const HANDLE_SIZE: f64 = 8.0;
 
 /// Radians of orbit per pixel of pointer motion.
 const ORBIT_RADIANS_PER_PIXEL: f64 = 0.008;
@@ -53,6 +59,12 @@ pub enum Gesture {
         anchor_panel: Panel,
         anchor_hit: Vec3,
     },
+    /// A drag of a corner resize handle on the selected panel.
+    Resize {
+        index: usize,
+        anchor_panel: Panel,
+        handle: ResizeHandle,
+    },
 }
 
 /// The 3D viewport: renders the scene description via a canvas element and
@@ -68,20 +80,30 @@ impl Viewport {
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
         cx: &Context<RootView>,
     ) -> Div {
+        let mut options = crate::scene::describe::SceneOptions::new(state.engine.view());
+        options.selection = state.selected_indices();
+        options.hover = hover;
+        options.shadows = state.show_shadows;
         let scene = SceneDescription::build(
             state.engine.project(),
             &state.camera,
-            state.selected,
-            hover,
             &state.conflicts,
+            &options,
         );
         let camera = state.camera;
         let bg = Tokens::get().bg;
         let highlight = Tokens::get().highlight;
         let paint_bounds = bounds.clone();
+        let handles = state
+            .selected
+            .and_then(|index| state.engine.panel(index))
+            .map(|panel| ResizeHandle::for_panel(panel, &state.camera))
+            .unwrap_or_default();
 
         div()
-            .flex_1()
+            // The Viewport owns the whole window content area: the Dockers
+            // hang over it (ADR-0001). It must not be `flex_1` of a column.
+            .size_full()
             .relative()
             .bg(rgb(bg))
             .on_mouse_down(
@@ -101,6 +123,19 @@ impl Viewport {
                         return;
                     }
                     let size = viewport_size(this.canvas_bounds.get());
+                    if let Some(handle) = resize_handle_at(&this.state, local, size) {
+                        if let Some(index) = this.state.selected {
+                            if let Some(panel) = this.state.engine.panel(index).cloned() {
+                                this.interaction = Gesture::Resize {
+                                    index,
+                                    anchor_panel: panel,
+                                    handle,
+                                };
+                                cx.notify();
+                                return;
+                            }
+                        }
+                    }
                     let picked =
                         pick_panel_hit(this.state.engine.panels(), &this.state.camera, size, local)
                             .map(|hit| hit.index);
@@ -178,6 +213,13 @@ impl Viewport {
                             apply_drag(this, local, size, cx);
                         }
                     }
+                    Gesture::Resize { .. } => {
+                        if let Some((local, size)) =
+                            local_cursor(this.canvas_bounds.get(), event.position)
+                        {
+                            apply_corner_drag(this, local, size, cx);
+                        }
+                    }
                     Gesture::None => update_hover(this, event.position, cx),
                 }
             }))
@@ -207,7 +249,11 @@ impl Viewport {
                                     local,
                                 )
                                 .map(|hit| hit.index);
-                                this.state.selected = picked;
+                                if let Some(index) = picked {
+                                    this.state.select_only(index);
+                                } else {
+                                    this.state.clear_selection();
+                                }
                                 this.hover = picked;
                                 if picked.is_some() {
                                     this.open_settings();
@@ -232,7 +278,15 @@ impl Viewport {
                                     local,
                                 )
                                 .map(|hit| hit.index);
-                                this.state.selected = picked;
+                                if event.modifiers.shift {
+                                    if let Some(index) = picked {
+                                        this.state.toggle_selection(index);
+                                    }
+                                } else if let Some(index) = picked {
+                                    this.state.select_only(index);
+                                } else {
+                                    this.state.clear_selection();
+                                }
                                 this.hover = picked;
                             }
                         }
@@ -244,6 +298,9 @@ impl Viewport {
                                 local,
                             )
                             .map(|hit| hit.index);
+                            this.refresh_conflicts();
+                        }
+                        Gesture::Resize { .. } => {
                             this.refresh_conflicts();
                         }
                         _ => {}
@@ -297,7 +354,7 @@ impl Viewport {
                           _prepaint: Bounds<Pixels>,
                           window: &mut gpui::Window,
                           _app: &mut gpui::App| {
-                        paint_scene(&scene, &camera, bounds, window);
+                        paint_scene(&scene, &camera, &handles, bounds, window);
                     },
                 )
                 // A canvas has no intrinsic size: without this it lays out
@@ -450,6 +507,59 @@ fn apply_drag(
     cx.notify();
 }
 
+/// The corner handle under the pointer, if any.
+fn resize_handle_at(state: &AppState, local: (f64, f64), size: (f64, f64)) -> Option<ResizeHandle> {
+    let index = state.selected?;
+    let panel = state.engine.panel(index)?;
+    ResizeHandle::for_panel(panel, &state.camera)
+        .into_iter()
+        .find(|handle| {
+            let Some((x, y)) = state.camera.project(handle.position, size) else {
+                return false;
+            };
+            ((x - local.0).powi(2) + (y - local.1).powi(2)).sqrt() <= HANDLE_HIT_RADIUS
+        })
+}
+
+/// Applies a corner-handle drag: the pointer ray crosses the camera-facing
+/// face's plane, and the dragged corner follows that hit point.
+fn apply_corner_drag(
+    this: &mut RootView,
+    local: (f64, f64),
+    size: (f64, f64),
+    cx: &mut Context<RootView>,
+) {
+    let Gesture::Resize {
+        index,
+        anchor_panel,
+        handle,
+    } = this.interaction.clone()
+    else {
+        return;
+    };
+    if this.state.selected != Some(index) {
+        return;
+    }
+    let Some((origin, dir)) = this.state.camera.unproject(local, size) else {
+        return;
+    };
+    let normal_index = handle.normal.index();
+    let plane = handle.position.component(normal_index);
+    let d = dir.component(normal_index);
+    if d.abs() < 1e-9 {
+        return;
+    }
+    let t = (plane - origin.component(normal_index)) / d;
+    if t <= 0.0 {
+        return;
+    }
+    let target = origin + dir * t;
+    if this.apply_corner_resize(&anchor_panel, &handle, target) {
+        this.hover = Some(index);
+        cx.notify();
+    }
+}
+
 /// Re-picks the panel under the pointer for the hover highlight.
 fn update_hover(this: &mut RootView, position: Point<Pixels>, cx: &mut Context<RootView>) {
     let Some((local, size)) = local_cursor(this.canvas_bounds.get(), position) else {
@@ -470,6 +580,7 @@ fn update_hover(this: &mut RootView, position: Point<Pixels>, cx: &mut Context<R
 fn paint_scene(
     scene: &SceneDescription,
     camera: &Camera,
+    handles: &[ResizeHandle],
     bounds: Bounds<Pixels>,
     window: &mut gpui::Window,
 ) {
@@ -511,7 +622,12 @@ fn paint_scene(
                     window.paint_path(path, rgba(rgba_color(color)));
                 }
             }
-            ScenePrimitive::Line { from, to, color } => {
+            ScenePrimitive::Line {
+                from,
+                to,
+                color,
+                width,
+            } => {
                 let clipped = camera.clip_polygon_near(&[*from, *to]);
                 if clipped.len() != 2 {
                     continue;
@@ -522,7 +638,7 @@ fn paint_scene(
                 ) else {
                     continue;
                 };
-                let mut builder = PathBuilder::stroke(px(1.0));
+                let mut builder = PathBuilder::stroke(px(*width));
                 builder.move_to(point(
                     px((origin.0 + a.0) as f32),
                     px((origin.1 + a.1) as f32),
@@ -535,6 +651,41 @@ fn paint_scene(
                     window.paint_path(path, rgba(rgba_color(color)));
                 }
             }
+        }
+    }
+    paint_handles(handles, camera, size, origin, window);
+}
+
+/// Paints the corner resize handles as white squares with a black outline,
+/// after the scene, so they are never hidden by a panel.
+fn paint_handles(
+    handles: &[ResizeHandle],
+    camera: &Camera,
+    size: (f64, f64),
+    origin: (f64, f64),
+    window: &mut gpui::Window,
+) {
+    let half = HANDLE_SIZE / 2.0;
+    for handle in handles {
+        let Some((x, y)) = camera.project(handle.position, size) else {
+            continue;
+        };
+        let (x, y) = (origin.0 + x, origin.1 + y);
+        let corners = [
+            point(px((x - half) as f32), px((y - half) as f32)),
+            point(px((x + half) as f32), px((y - half) as f32)),
+            point(px((x + half) as f32), px((y + half) as f32)),
+            point(px((x - half) as f32), px((y + half) as f32)),
+        ];
+        let mut fill = PathBuilder::fill();
+        fill.add_polygon(&corners, true);
+        if let Ok(path) = fill.build() {
+            window.paint_path(path, rgba(rgba_color(&crate::theme::scene::HANDLE_FILL)));
+        }
+        let mut outline = PathBuilder::stroke(px(1.5));
+        outline.add_polygon(&corners, true);
+        if let Ok(path) = outline.build() {
+            window.paint_path(path, rgba(rgba_color(&crate::theme::scene::HANDLE_EDGE)));
         }
     }
 }

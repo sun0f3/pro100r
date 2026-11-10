@@ -1,7 +1,8 @@
+use crate::app::docker;
 use crate::app::status_line::{status_text, StatusLine};
 use crate::app::toolbar::Toolbar;
 use crate::app::viewport::{Gesture, Viewport};
-use crate::app::{AppState, PanelSettingsState};
+use crate::app::{AppState, PanelSettingsState, ToolbarTab};
 use crate::document::{Axis, CollisionMode, Orientation, Panel, Project, Room};
 use crate::engine::collision::EngineConflictReport;
 use crate::engine::movement::{
@@ -9,20 +10,99 @@ use crate::engine::movement::{
 };
 use crate::engine::{EditKind, Engine};
 use crate::geometry::Vec3;
-use crate::scene::camera::{ease_in_out, Camera, VIEWPORT};
+use crate::scene::camera::{ease_in_out, Camera, ViewInsets, VIEWPORT};
 use crate::scene::pick::{nearest_face, ActiveSurface};
-use gpui::{div, prelude::*, Bounds, Context, Pixels, Render, Styled, Window};
+use crate::theme::Tokens;
+use gpui::{
+    div, prelude::*, px, rgb, Bounds, ClickEvent, Context, Div, Pixels, Render, Stateful,
+    StatefulInteractiveElement, Styled, Window,
+};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// A resize handle shown on the selected panel's nearest face.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Which faces the align commands line up: bottoms (min Z) or tops (max Z).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignSide {
+    Bottom,
+    Top,
+}
+
+/// A corner resize handle on the selected panel's camera-facing face.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResizeHandle {
-    /// The room axis the handle resizes along.
-    pub axis: Axis,
-    /// The handle's world position (the centre of the face edge).
+    /// The handle's world position (a corner of the camera-facing face).
     pub position: Vec3,
+    /// The diagonally opposite in-plane corner, which stays fixed while the
+    /// handle is dragged.
+    pub fixed: Vec3,
+    /// The camera-facing face's normal axis. The handle never resizes it.
+    pub normal: Axis,
+    /// The in-plane axes this handle resizes, each with its side sign:
+    /// `+1` when the handle is on the panel's max side, `-1` on its min side.
+    pub axes: Vec<(Axis, f64)>,
+}
+
+impl ResizeHandle {
+    /// The four corner handles of `panel`'s camera-facing face, or an empty
+    /// list when both in-plane dimensions are locked. Handles exist even if
+    /// only one in-plane dimension is unlocked; dragging then changes only
+    /// that dimension.
+    pub fn for_panel(panel: &Panel, camera: &Camera) -> Vec<ResizeHandle> {
+        let aabb = panel.aabb();
+        let normal = nearest_face(&aabb, camera);
+        let normal_index = normal.index();
+        let camera_on_max =
+            camera.position().component(normal_index) >= aabb.center().component(normal_index);
+        let face_coord = if camera_on_max {
+            aabb.max.component(normal_index)
+        } else {
+            aabb.min.component(normal_index)
+        };
+        let other_face = if camera_on_max {
+            aabb.min.component(normal_index)
+        } else {
+            aabb.max.component(normal_index)
+        };
+        let in_plane = normal.other_two();
+        if in_plane.iter().all(|axis| panel_axis_locked(panel, *axis)) {
+            return Vec::new();
+        }
+        let mut handles = Vec::with_capacity(4);
+        for combo in 0..4u8 {
+            let mut position = aabb.center();
+            let mut fixed = aabb.center();
+            let mut axes = Vec::new();
+            for (i, axis) in in_plane.iter().enumerate() {
+                let axis_index = axis.index();
+                let at_max = (combo >> i) & 1 == 1;
+                let corner = if at_max {
+                    aabb.max.component(axis_index)
+                } else {
+                    aabb.min.component(axis_index)
+                };
+                let opposite = if at_max {
+                    aabb.min.component(axis_index)
+                } else {
+                    aabb.max.component(axis_index)
+                };
+                position = position.with_component(axis_index, corner);
+                fixed = fixed.with_component(axis_index, opposite);
+                if !panel_axis_locked(panel, *axis) {
+                    axes.push((*axis, if at_max { 1.0 } else { -1.0 }));
+                }
+            }
+            position = position.with_component(normal_index, face_coord);
+            fixed = fixed.with_component(normal_index, other_face);
+            handles.push(ResizeHandle {
+                position,
+                fixed,
+                normal,
+                axes,
+            });
+        }
+        handles
+    }
 }
 
 /// The editor root view: toolbar, 3D viewport, and status line.
@@ -59,11 +139,11 @@ impl RootView {
     /// A root view for the engine's project: perspective camera fitted to
     /// the room, no selection, not armed, empty conflicts.
     pub fn new(engine: Engine) -> Self {
-        let camera = Camera::for_view(
-            crate::document::View::Perspective,
-            &engine.project().room,
-            VIEWPORT,
-        );
+        // Fitted to the test viewport for now; the first measured frame
+        // fits it to the real canvas and the Docker insets. The projection
+        // follows the loaded session view, so a project saved in Front opens
+        // orthographic.
+        let camera = Camera::for_view(engine.view(), &engine.project().room, VIEWPORT);
         let room = engine.project().room;
         let conflicts =
             EngineConflictReport::build(engine.panels(), &room, engine.collision_mode());
@@ -72,12 +152,15 @@ impl RootView {
                 engine,
                 camera,
                 selected: None,
+                multi_selected: Vec::new(),
                 arming_add_panel: false,
                 settings: None,
                 fullscreen: false,
                 status_message: None,
                 conflicts,
                 shift_held: false,
+                toolbar_tab: ToolbarTab::Main,
+                show_shadows: false,
             },
             interaction: Gesture::None,
             canvas_bounds: Rc::new(Cell::new(None)),
@@ -194,7 +277,7 @@ impl RootView {
         // Undoable, via the engine.
         let index = self.state.engine.add_panel(panel);
         self.state.arming_add_panel = false;
-        self.state.selected = Some(index);
+        self.state.select_only(index);
         self.refresh_conflicts();
         Some(index)
     }
@@ -282,13 +365,33 @@ impl RootView {
         self.refresh_conflicts();
     }
 
-    /// Deletes the selected panel. Undoable; no confirmation needed.
+    /// Deletes the selected (primary) panel. Undoable; no confirmation
+    /// needed. Every stored index above the deleted one shifts down, so the
+    /// multi-selection is remapped instead of keeping stale indices.
     pub fn delete_selected(&mut self) {
-        if let Some(index) = self.state.selected.take() {
-            if self.state.engine.delete_panel(index) {
-                self.refresh_conflicts();
+        let Some(index) = self.state.selected else {
+            return;
+        };
+        if !self.state.engine.delete_panel(index) {
+            return;
+        }
+        self.state.multi_selected.retain(|i| *i != index);
+        for i in self.state.multi_selected.iter_mut() {
+            if *i > index {
+                *i -= 1;
             }
         }
+        self.state.selected = self.state.multi_selected.last().copied();
+        self.hover = self.hover.and_then(|hover| {
+            if hover == index {
+                None
+            } else if hover > index {
+                Some(hover - 1)
+            } else {
+                Some(hover)
+            }
+        });
+        self.refresh_conflicts();
     }
 
     /// Undo the last edit.
@@ -318,10 +421,21 @@ impl RootView {
     /// D moves the panel RIGHT, matching the WASD convention and story 49's
     /// screen-aligned movement; deletion happens on Delete/Backspace (and
     /// the toolbar button), which keeps both stories satisfiable.
-    fn on_key(&mut self, key: &str, modifiers: &gpui::Modifiers) {
+    fn on_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) {
+        let key = keystroke.key.as_str();
+        let modifiers = &keystroke.modifiers;
         // Shift tracking drives the collision bypass for the duration of a
         // gesture.
         self.state.shift_held = modifiers.shift;
+        // The settings dialog owns the keyboard while it is open: typed text
+        // goes to the focused field and global shortcuts stay disabled, so
+        // typing "d" cannot move the panel behind the dialog.
+        if self.state.settings.is_some() {
+            if self.handle_settings_key(keystroke) {
+                cx.notify();
+            }
+            return;
+        }
         // Guarded (modified) arms come first: a plain "s" arm would swallow
         // cmd+s otherwise.
         match key {
@@ -349,18 +463,118 @@ impl RootView {
                     self.interaction = Gesture::None;
                 } else if self.view_anim.is_some() {
                     self.cancel_view_animation();
+                } else if self.state.selection_count() > 0 {
+                    self.state.clear_selection();
+                    self.hover = None;
                 } else if self.state.fullscreen {
                     self.toggle_fullscreen();
                 }
             }
             _ => {}
         }
+        // Movement, deletion, undo and selection changes all alter the scene
+        // and the status readout; ask for a frame explicitly.
+        cx.notify();
+    }
+
+    /// Handles a key while the settings dialog is open. Returns true when the
+    /// key was consumed; the dialog swallows every key so global shortcuts do
+    /// not fire behind it.
+    fn handle_settings_key(&mut self, keystroke: &gpui::Keystroke) -> bool {
+        let key = keystroke.key.as_str();
+        if key == "escape" {
+            let has_focus = self
+                .state
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.focus.is_some());
+            if has_focus {
+                if let Some(settings) = self.state.settings.as_mut() {
+                    settings.clear_focus();
+                }
+            } else {
+                self.state.settings = None;
+            }
+            return true;
+        }
+        if key == "enter" {
+            let has_focus = self
+                .state
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.focus.is_some());
+            if has_focus {
+                if let Some(settings) = self.state.settings.as_mut() {
+                    settings.commit_field();
+                }
+            } else {
+                self.confirm_settings();
+            }
+            return true;
+        }
+        let Some(settings) = self.state.settings.as_mut() else {
+            return true;
+        };
+        if settings.focus.is_none() {
+            return true;
+        }
+        match key {
+            "backspace" | "delete" => settings.backspace(),
+            "space" => settings.type_char(' '),
+            _ => {
+                if !keystroke.modifiers.control
+                    && !keystroke.modifiers.platform
+                    && !keystroke.modifiers.alt
+                {
+                    if let Some(text) = &keystroke.key_char {
+                        for ch in text.chars() {
+                            settings.type_char(ch);
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Switches the Toolbar tab.
+    pub fn set_toolbar_tab(&mut self, tab: ToolbarTab) {
+        self.state.toolbar_tab = tab;
+    }
+
+    /// Toggles the Dev tab's shadow setting. Presentation state only.
+    pub fn toggle_shadows(&mut self) {
+        self.state.show_shadows = !self.state.show_shadows;
     }
 
     /// Toggles fullscreen mode: hides the surrounding interface. Escape
     /// restores it.
     pub fn toggle_fullscreen(&mut self) {
         self.state.fullscreen = !self.state.fullscreen;
+    }
+
+    /// The insets the Dockers take from the Viewport. Zero in fullscreen,
+    /// where the Dockers are hidden.
+    fn insets(&self) -> ViewInsets {
+        docker::insets(self.state.fullscreen)
+    }
+
+    /// Stops the Viewport's gesture where it is. The pointer left the
+    /// Viewport without releasing the button there, so nothing else will end
+    /// the gesture.
+    ///
+    /// This is the Viewport's own release path minus the click actions: a
+    /// press that never became a click selects nothing, and a drag ends with
+    /// the conflicts the last move produced.
+    fn cancel_gesture(&mut self, cx: &mut Context<Self>) {
+        let gesture = std::mem::replace(&mut self.interaction, Gesture::None);
+        if matches!(gesture, Gesture::None) {
+            return;
+        }
+        if matches!(gesture, Gesture::Drag { .. }) {
+            self.refresh_conflicts();
+        }
+        cx.notify();
     }
 
     /// The canvas size used by the camera; falls back to the test viewport
@@ -380,10 +594,11 @@ impl RootView {
     /// where it was.
     pub fn set_view(&mut self, view: crate::document::View, cx: &mut Context<Self>) {
         self.state.engine.set_view(view);
-        let to = Camera::for_view(
+        let to = Camera::for_view_in(
             view,
             &self.state.engine.project().room,
             self.viewport_size(),
+            self.insets(),
         );
         self.animate_to(to, cx);
     }
@@ -391,7 +606,11 @@ impl RootView {
     /// Frames the whole room from the current direction.
     pub fn fit_room(&mut self, cx: &mut Context<Self>) {
         let mut to = self.state.camera;
-        to.fit_room(&self.state.engine.project().room, self.viewport_size());
+        to.fit_room_in(
+            &self.state.engine.project().room,
+            self.viewport_size(),
+            self.insets(),
+        );
         self.animate_to(to, cx);
     }
 
@@ -427,10 +646,9 @@ impl RootView {
         }
     }
 
-    /// The resize handles of the selected panel: one per unlocked dimension
-    /// of the nearest camera-facing face, positioned on the camera-side
-    /// edge of that face. Recomputed on every call — the camera is part of
-    /// the input, so orbiting rebuilds them.
+    /// The corner handles of the selected (primary) panel. Recomputed on
+    /// every call — the camera is part of the input, so orbiting rebuilds
+    /// them.
     pub fn resize_handles(&self) -> Vec<ResizeHandle> {
         let Some(index) = self.state.selected else {
             return Vec::new();
@@ -438,50 +656,7 @@ impl RootView {
         let Some(panel) = self.state.engine.panel(index) else {
             return Vec::new();
         };
-        let aabb = panel.aabb();
-        let normal = nearest_face(&aabb, &self.state.camera);
-        let camera_position = self.state.camera.position();
-        let face_center = aabb.center();
-        normal
-            .other_two()
-            .into_iter()
-            .filter(|axis| !self.dimension_locked(panel, *axis))
-            .map(|axis| {
-                let index = axis.index();
-                // The handle sits on the edge of the face the camera is on:
-                // half the panel's extent along the axis, camera-side.
-                let half = aabb.size().component(index) / 2.0;
-                let toward_camera = camera_position.component(index) - face_center.component(index);
-                let side = if toward_camera >= 0.0 { 1.0 } else { -1.0 };
-                let normal_index = normal.index();
-                let mut position = face_center;
-                position =
-                    position.with_component(index, face_center.component(index) + side * half);
-                position = position.with_component(normal_index, {
-                    // On the face's plane: the face centre's normal coordinate
-                    // is the panel centre; use the face plane itself.
-                    if camera_position.component(normal_index)
-                        >= face_center.component(normal_index)
-                    {
-                        aabb.max.component(normal_index)
-                    } else {
-                        aabb.min.component(normal_index)
-                    }
-                });
-                ResizeHandle { axis, position }
-            })
-            .collect()
-    }
-
-    /// Whether the panel dimension running along `axis` is locked.
-    fn dimension_locked(&self, panel: &Panel, axis: Axis) -> bool {
-        if panel.axis_for_length() == axis {
-            panel.locks.length
-        } else if panel.axis_for_width() == axis {
-            panel.locks.width
-        } else {
-            panel.locks.thickness
-        }
+        ResizeHandle::for_panel(panel, &self.state.camera)
     }
 
     /// Resizes the selected panel along a room axis through `resize_axis`
@@ -512,6 +687,84 @@ impl RootView {
         true
     }
 
+    /// Applies a corner-handle drag to the primary selected panel. `anchor`
+    /// is the panel at the start of the gesture, so every mouse move resolves
+    /// from the same state instead of compounding. Undoable as one Resize
+    /// command.
+    pub fn apply_corner_resize(
+        &mut self,
+        anchor: &Panel,
+        handle: &ResizeHandle,
+        target: Vec3,
+    ) -> bool {
+        let Some(index) = self.state.selected else {
+            return false;
+        };
+        let Some(resized) = crate::engine::movement::resize_corner(
+            anchor,
+            index,
+            self.state.engine.panels(),
+            &self.state.engine.project().room,
+            handle.normal,
+            &handle.axes,
+            target,
+            self.state.engine.collision_mode(),
+            self.state.shift_held,
+        ) else {
+            return false;
+        };
+        self.state
+            .engine
+            .replace_panel(index, resized, EditKind::Resize);
+        self.refresh_conflicts();
+        true
+    }
+
+    /// Aligns every other selected panel to the primary (last selected)
+    /// panel's bottom or top face along Z. One undoable command for the whole
+    /// selection.
+    pub fn align_selected(&mut self, side: AlignSide) -> bool {
+        let Some(primary) = self.state.selected else {
+            return false;
+        };
+        if self.state.selection_count() < 2 {
+            return false;
+        }
+        let Some(primary_panel) = self.state.engine.panel(primary) else {
+            return false;
+        };
+        let primary_aabb = primary_panel.aabb();
+        let target = match side {
+            AlignSide::Bottom => primary_aabb.min.z,
+            AlignSide::Top => primary_aabb.max.z,
+        };
+        let mut changes = Vec::new();
+        for index in self.state.selected_indices() {
+            if index == primary {
+                continue;
+            }
+            let Some(panel) = self.state.engine.panel(index) else {
+                continue;
+            };
+            let aabb = panel.aabb();
+            let delta = match side {
+                AlignSide::Bottom => target - aabb.min.z,
+                AlignSide::Top => target - aabb.max.z,
+            };
+            if delta.abs() > 1e-9 {
+                let mut aligned = panel.clone();
+                aligned.position.z += delta;
+                changes.push((index, aligned));
+            }
+        }
+        if changes.is_empty() {
+            return false;
+        }
+        let changed = self.state.engine.replace_panels(changes, EditKind::Move);
+        self.refresh_conflicts();
+        changed
+    }
+
     /// Creates a new project with the given name and room dimensions,
     /// replaces the engine (resetting the undo history), and refits the
     /// camera to the new room. Returns a readable message when the room
@@ -530,7 +783,8 @@ impl RootView {
         self.state.selected = None;
         self.state.arming_add_panel = false;
         self.state.settings = None;
-        self.state.camera = Camera::for_view(self.state.engine.view(), &room, viewport);
+        self.state.camera =
+            Camera::for_view_in(self.state.engine.view(), &room, viewport, self.insets());
         self.fitted = true;
         self.refresh_conflicts();
         Ok(())
@@ -546,9 +800,11 @@ impl Render for RootView {
                     bounds.size.width.as_f32() as f64,
                     bounds.size.height.as_f32() as f64,
                 );
-                self.state
-                    .camera
-                    .fit_room(&self.state.engine.project().room, size);
+                self.state.camera.fit_room_in(
+                    &self.state.engine.project().room,
+                    size,
+                    self.insets(),
+                );
                 self.fitted = true;
             }
         }
@@ -570,8 +826,8 @@ impl Render for RootView {
                 .track_focus(&handle)
                 .key_context("root")
                 .on_key_down(
-                    cx.listener(|this, event: &gpui::KeyDownEvent, _window, _cx| {
-                        this.on_key(&event.keystroke.key, &event.keystroke.modifiers);
+                    cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
+                        this.on_key(&event.keystroke, cx);
                     }),
                 )
                 .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, _cx| {
@@ -581,16 +837,35 @@ impl Render for RootView {
         };
         let viewport = Viewport::render(&self.state, self.hover, self.canvas_bounds.clone(), cx);
         let shell = if self.state.fullscreen {
-            // Fullscreen hides the surrounding interface entirely.
+            // Fullscreen hides the Dockers: the scene takes the whole window.
             div().size_full().child(viewport)
         } else {
-            div()
+            // The Viewport comes first and the Dockers after it, so the
+            // Dockers paint on top of the scene and can never be covered by
+            // it (ADR-0001). A release over a Docker never reaches the
+            // Viewport, so the Dockers cancel whatever gesture is in flight.
+            let mut shell = div()
                 .size_full()
-                .flex()
-                .flex_col()
-                .child(Toolbar::render(&self.state, cx))
                 .child(viewport)
-                .child(StatusLine::render(&self.state))
+                .child(with_gesture_cancel(
+                    docker::render(docker::Edge::Top, Toolbar::render(&self.state, cx)),
+                    cx,
+                ))
+                .child(with_gesture_cancel(
+                    docker::render(docker::Edge::Bottom, StatusLine::render(&self.state)),
+                    cx,
+                ));
+            // The align Docker floats in the top-left corner of the
+            // Viewport, below the Toolbar, and only for a multi-selection.
+            if self.state.selection_count() > 1 {
+                shell = shell.child(with_gesture_cancel(
+                    docker::floating(align_docker(cx))
+                        .top(px(Tokens::get().docker_h + 8.0))
+                        .left(px(8.0)),
+                    cx,
+                ));
+            }
+            shell
         };
         let shell = keyboard.size_full().child(shell);
         if self.state.settings.is_some() {
@@ -599,6 +874,69 @@ impl Render for RootView {
         } else {
             shell
         }
+    }
+}
+
+/// The floating Docker shown with a multi-selection: align the other
+/// selected panels to the last selected (primary) panel.
+fn align_docker(cx: &Context<RootView>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .min_w_32()
+        .child(
+            div()
+                .text_color(rgb(Tokens::get().ink_dim))
+                .child("Align panels"),
+        )
+        .child(align_button("Align Bottom", AlignSide::Bottom, cx))
+        .child(align_button("Align Top", AlignSide::Top, cx))
+}
+
+fn align_button(label: &'static str, side: AlignSide, cx: &Context<RootView>) -> Stateful<Div> {
+    let t = Tokens::get();
+    div()
+        .id(format!("align-{label}"))
+        .px_2()
+        .py_1()
+        .bg(rgb(t.raised))
+        .rounded_sm()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+            if this.align_selected(side) {
+                cx.notify();
+            }
+        }))
+        .child(label)
+}
+
+/// Attaches the Viewport's gesture cancel to a Docker.
+///
+/// A Docker blocks the pointer, so a release over one never reaches the
+/// Viewport: without this, a panel drag or a camera pan would stay stuck
+/// after the user let go over the Toolbar or the Status line.
+fn with_gesture_cancel(bar: Div, cx: &Context<RootView>) -> Div {
+    let cancel = |bar: Div, button: gpui::MouseButton| {
+        bar.on_mouse_up(
+            button,
+            cx.listener(|this, _event, _window, cx| this.cancel_gesture(cx)),
+        )
+    };
+    cancel(
+        cancel(bar, gpui::MouseButton::Left),
+        gpui::MouseButton::Middle,
+    )
+}
+
+/// Whether the panel dimension running along `axis` is locked.
+fn panel_axis_locked(panel: &Panel, axis: Axis) -> bool {
+    if panel.axis_for_length() == axis {
+        panel.locks.length
+    } else if panel.axis_for_width() == axis {
+        panel.locks.width
+    } else {
+        panel.locks.thickness
     }
 }
 
@@ -742,6 +1080,76 @@ mod tests {
     }
 
     #[test]
+    fn typed_dimensions_replace_the_value_and_apply_on_confirm() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.settings = Some(PanelSettingsState::from_panel(
+            r.state.engine.panel(index).unwrap(),
+        ));
+        let settings = r.state.settings.as_mut().unwrap();
+        assert!(settings.focus_field(crate::app::settings::SettingsField::Length));
+        for ch in "999".chars() {
+            settings.type_char(ch);
+        }
+        assert_eq!(settings.panel.length, 999.0);
+        r.confirm_settings();
+        assert_eq!(r.state.engine.panel(index).unwrap().length, 999.0);
+    }
+
+    #[test]
+    fn backspace_edits_the_focused_dimension() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.settings = Some(PanelSettingsState::from_panel(
+            r.state.engine.panel(index).unwrap(),
+        ));
+        let settings = r.state.settings.as_mut().unwrap();
+        settings.focus_field(crate::app::settings::SettingsField::Width);
+        settings.backspace();
+        assert_eq!(settings.panel.width, 40.0, "400 without its last digit");
+        r.confirm_settings();
+        assert_eq!(r.state.engine.panel(index).unwrap().width, 40.0);
+    }
+
+    #[test]
+    fn a_locked_dimension_cannot_be_focused() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.settings = Some(PanelSettingsState::from_panel(
+            r.state.engine.panel(index).unwrap(),
+        ));
+        let settings = r.state.settings.as_mut().unwrap();
+        assert!(!settings.focus_field(crate::app::settings::SettingsField::Thickness));
+        assert_eq!(settings.focus, None);
+    }
+
+    #[test]
+    fn a_zero_dimension_keeps_the_dialog_open_and_the_panel_unchanged() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.settings = Some(PanelSettingsState::from_panel(
+            r.state.engine.panel(index).unwrap(),
+        ));
+        let settings = r.state.settings.as_mut().unwrap();
+        settings.focus_field(crate::app::settings::SettingsField::Length);
+        settings.type_char('0');
+        r.confirm_settings();
+        assert!(
+            r.state.settings.is_some(),
+            "an invalid dimension must keep the modal open"
+        );
+        assert_eq!(r.state.engine.panel(index).unwrap().length, 600.0);
+    }
+
+    #[test]
     fn confirming_the_settings_applies_the_changes() {
         let mut r = root();
         let index = r
@@ -774,6 +1182,65 @@ mod tests {
         );
         s.panel.locks.thickness = false;
         assert!(s.thickness_editable(), "an unlocked thickness is editable");
+    }
+
+    #[test]
+    fn a_typed_name_is_applied_on_confirm_and_undone() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.settings = Some(PanelSettingsState::from_panel(
+            r.state.engine.panel(index).unwrap(),
+        ));
+        let settings = r.state.settings.as_mut().unwrap();
+        assert!(settings.focus_field(crate::app::settings::SettingsField::Name));
+        for ch in "Полка".chars() {
+            settings.type_char(ch);
+        }
+        assert_eq!(settings.panel.name.as_deref(), Some("Полка"));
+        r.confirm_settings();
+        assert_eq!(
+            r.state.engine.panel(index).unwrap().name.as_deref(),
+            Some("Полка")
+        );
+        r.undo();
+        assert_eq!(r.state.engine.panel(index).unwrap().name, None);
+    }
+
+    #[test]
+    fn clearing_the_name_stores_none() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        let mut named = r.state.engine.panel(index).unwrap().clone();
+        named.name = Some("Shelf".into());
+        r.state
+            .engine
+            .replace_panel(index, named, EditKind::Properties);
+        r.state.settings = Some(PanelSettingsState::from_panel(
+            r.state.engine.panel(index).unwrap(),
+        ));
+        let settings = r.state.settings.as_mut().unwrap();
+        assert!(settings.focus_field(crate::app::settings::SettingsField::Name));
+        for _ in 0.."Shelf".chars().count() {
+            settings.backspace();
+        }
+        r.confirm_settings();
+        assert_eq!(r.state.engine.panel(index).unwrap().name, None);
+    }
+
+    #[test]
+    fn an_unnamed_panel_shows_a_placeholder() {
+        let settings = PanelSettingsState::from_panel(&crate::document::Panel::new(
+            Vec3::ZERO,
+            crate::document::Orientation::LengthAlongX,
+        ));
+        assert_eq!(
+            settings.display(crate::app::settings::SettingsField::Name),
+            "(no name)"
+        );
     }
 
     #[test]
@@ -903,35 +1370,52 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_dimension_has_no_resize_handle() {
+    fn a_locked_dimension_has_no_resize_axis() {
         let mut r = root();
         let index = r
             .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
             .unwrap();
         r.state.selected = Some(index);
         let handles = r.resize_handles();
+        assert_eq!(handles.len(), 4, "four corner handles are shown");
         assert!(
-            !handles.iter().any(|h| h.axis == Axis::Z),
-            "the locked thickness must not produce a handle"
+            !handles
+                .iter()
+                .any(|h| h.axes.iter().any(|(axis, _)| *axis == Axis::Z)),
+            "the locked thickness must not be resizable"
         );
     }
 
     #[test]
-    fn an_unlocked_dimension_produces_a_resize_handle() {
+    fn an_unlocked_dimension_produces_a_resize_axis() {
         let mut r = root();
         let index = r
             .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
             .unwrap();
         r.state.selected = Some(index);
         let handles = r.resize_handles();
-        assert!(
-            handles.iter().any(|h| h.axis == Axis::X),
-            "the unlocked length must produce a handle"
-        );
-        assert!(
-            handles.iter().any(|h| h.axis == Axis::Y),
-            "the unlocked width must produce a handle"
-        );
+        let axes: Vec<Axis> = handles
+            .iter()
+            .flat_map(|h| h.axes.iter().map(|(axis, _)| *axis))
+            .collect();
+        assert!(axes.contains(&Axis::X), "the unlocked length is resizable");
+        assert!(axes.contains(&Axis::Y), "the unlocked width is resizable");
+    }
+
+    #[test]
+    fn a_face_with_both_in_plane_dimensions_locked_has_no_handles() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+            .unwrap();
+        r.state.selected = Some(index);
+        let mut panel = r.state.engine.panel(index).unwrap().clone();
+        panel.locks.length = true;
+        panel.locks.width = true;
+        r.state
+            .engine
+            .replace_panel(index, panel, EditKind::Properties);
+        assert!(r.resize_handles().is_empty());
     }
 
     #[test]
@@ -942,15 +1426,44 @@ mod tests {
             .unwrap();
         r.state.selected = Some(index);
         let before = r.resize_handles();
-        // Orbit the camera to the opposite side; the handles are rebuilt on
-        // the camera-facing edges, so their positions change.
-        r.state.camera.orbit(std::f64::consts::PI, 0.0);
+        // Look from below so the nearest face becomes the panel's bottom.
+        r.state.camera.orbit(0.0, -3.0);
         let after = r.resize_handles();
         assert_ne!(before.len(), 0, "there must be handles to begin with");
         assert_ne!(
             before.iter().map(|h| h.position).collect::<Vec<_>>(),
             after.iter().map(|h| h.position).collect::<Vec<_>>(),
             "the handles must be rebuilt when the camera moves"
+        );
+    }
+
+    #[test]
+    fn dragging_a_corner_resizes_both_in_plane_dimensions() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+            .unwrap();
+        r.state.selected = Some(index);
+        let panel = r.state.engine.panel(index).unwrap().clone();
+        let handles = r.resize_handles();
+        let handle = handles
+            .iter()
+            .find(|handle| handle.axes.len() == 2)
+            .expect("a corner with both axes unlocked")
+            .clone();
+        let mut target = handle.position;
+        for (axis, sign) in &handle.axes {
+            let index = axis.index();
+            target = target.with_component(index, target.component(index) + sign * 100.0);
+        }
+        assert!(r.apply_corner_resize(&panel, &handle, target));
+        let resized = r.state.engine.panel(index).unwrap();
+        assert_eq!(resized.length, 700.0);
+        assert_eq!(resized.width, 500.0);
+        assert_eq!(
+            resized.aabb().min.z,
+            panel.aabb().min.z,
+            "the normal axis is unchanged"
         );
     }
 
@@ -1034,6 +1547,177 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_project_in_a_standard_view_uses_an_orthographic_camera() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut engine = Engine::new(Project::new("Test", room));
+        engine.set_view(crate::document::View::Front);
+        let r = RootView::new(engine);
+        assert!(
+            r.state.camera.is_orthographic(),
+            "a project opened in Front must use the orthographic camera"
+        );
+    }
+
+    #[test]
+    fn the_dev_toolbar_tab_holds_the_shadow_toggle() {
+        let mut r = root();
+        assert_eq!(r.state.toolbar_tab, ToolbarTab::Main);
+        assert!(!r.state.show_shadows);
+        r.set_toolbar_tab(ToolbarTab::Dev);
+        assert_eq!(r.state.toolbar_tab, ToolbarTab::Dev);
+        r.toggle_shadows();
+        assert!(r.state.show_shadows);
+        r.toggle_shadows();
+        assert!(!r.state.show_shadows);
+    }
+
+    #[test]
+    fn toggle_selection_builds_the_multi_selection_with_the_last_click_primary() {
+        let mut r = root();
+        let a = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        let b = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(2500.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.select_only(a);
+        r.state.toggle_selection(b);
+        assert_eq!(r.state.selected, Some(b), "the last click is primary");
+        assert_eq!(r.state.selection_count(), 2);
+        // Toggling the primary off falls back to the remaining panel.
+        r.state.toggle_selection(b);
+        assert_eq!(r.state.selected, Some(a));
+        assert_eq!(r.state.selection_count(), 1);
+        // A plain click replaces the whole selection.
+        r.state.select_only(b);
+        assert_eq!(r.state.selected_indices(), vec![b]);
+        // Escape clears it.
+        r.state.clear_selection();
+        assert_eq!(r.state.selection_count(), 0);
+    }
+
+    /// Three panels at different heights, selected as [0, 1, 2] with panel 2
+    /// primary.
+    fn three_panels_at_heights(mut r: RootView) -> RootView {
+        for (i, z) in [100.0, 300.0, 500.0].into_iter().enumerate() {
+            let index = r
+                .add_panel_at(
+                    ActiveSurface::Floor,
+                    Vec3::new(1000.0 + 700.0 * i as f64, 1000.0, 0.0),
+                )
+                .unwrap();
+            let mut panel = r.state.engine.panel(index).unwrap().clone();
+            panel.position.z = z;
+            panel.name = Some(format!("P{i}"));
+            r.state
+                .engine
+                .replace_panel(index, panel, EditKind::Properties);
+            r.state.selected = Some(index);
+            r.state.multi_selected.push(index);
+        }
+        r.state.multi_selected = vec![0, 1, 2];
+        r.state.selected = Some(2);
+        r
+    }
+
+    #[test]
+    fn align_bottom_moves_every_selected_panel_to_the_primarys_bottom() {
+        let mut r = three_panels_at_heights(root());
+        let target = r.state.engine.panel(2).unwrap().aabb().min.z;
+        assert!(r.align_selected(AlignSide::Bottom));
+        for index in [0, 1] {
+            let aabb = r.state.engine.panel(index).unwrap().aabb();
+            assert_eq!(aabb.min.z, target, "panel {index} bottom aligned");
+        }
+        assert_eq!(
+            r.state.engine.panel(2).unwrap().position.z,
+            500.0,
+            "the primary panel does not move"
+        );
+        // One undo step restores every aligned panel.
+        r.undo();
+        assert_eq!(r.state.engine.panel(0).unwrap().position.z, 100.0);
+        assert_eq!(r.state.engine.panel(1).unwrap().position.z, 300.0);
+    }
+
+    #[test]
+    fn align_top_moves_every_selected_panel_to_the_primarys_top() {
+        let mut r = three_panels_at_heights(root());
+        let target = r.state.engine.panel(2).unwrap().aabb().max.z;
+        assert!(r.align_selected(AlignSide::Top));
+        for index in [0, 1] {
+            assert_eq!(r.state.engine.panel(index).unwrap().aabb().max.z, target);
+        }
+        r.undo();
+        assert_eq!(r.state.engine.panel(0).unwrap().aabb().max.z, 108.0);
+    }
+
+    #[test]
+    fn aligning_needs_a_multi_selection() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.select_only(index);
+        assert!(!r.align_selected(AlignSide::Bottom));
+    }
+
+    #[test]
+    fn deleting_a_panel_remaps_the_multi_selection() {
+        let mut r = three_panels_at_heights(root());
+        r.state.selected = Some(1);
+        r.delete_selected();
+        assert_eq!(r.state.engine.panels().len(), 2);
+        assert_eq!(r.state.multi_selected, vec![0, 1]);
+        assert_eq!(r.state.selected, Some(1));
+        assert_eq!(
+            r.state.engine.panel(1).unwrap().name.as_deref(),
+            Some("P2"),
+            "stale indices must be shifted down"
+        );
+    }
+
+    #[test]
+    fn the_status_line_counts_a_multi_selection() {
+        let r = three_panels_at_heights(root());
+        let text = r.status_text();
+        assert!(text.contains("Selected: 3"), "status was {text:?}");
+        assert!(text.contains("P2"), "the primary panel's name is shown");
+    }
+
+    #[test]
+    fn the_status_line_shows_the_selected_panels_coordinates() {
+        let mut r = root();
+        assert!(
+            !r.status_text().contains("X "),
+            "no coordinates without a selection"
+        );
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.selected = Some(index);
+        let text = r.status_text();
+        assert!(text.contains("X 1000"), "status was {text:?}");
+        assert!(text.contains("Y 1000"), "status was {text:?}");
+        assert!(text.contains("Z 8"), "status was {text:?}");
+    }
+
+    #[test]
+    fn the_status_line_shows_the_selected_panels_name() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        let mut panel = r.state.engine.panel(index).unwrap().clone();
+        panel.name = Some("Shelf".into());
+        r.state
+            .engine
+            .replace_panel(index, panel, EditKind::Properties);
+        r.state.selected = Some(index);
+        assert!(r.status_text().contains("Shelf"));
+    }
+
+    #[test]
     fn fullscreen_toggles() {
         let mut r = root();
         assert!(!r.state.fullscreen);
@@ -1041,6 +1725,53 @@ mod tests {
         assert!(r.state.fullscreen);
         r.toggle_fullscreen();
         assert!(!r.state.fullscreen);
+    }
+
+    #[test]
+    fn opening_a_new_project_frames_the_room_inside_the_free_area() {
+        // The Dockers hang over the Viewport, so the fit must keep the room
+        // clear of them: the top of the room must not hide under the Toolbar.
+        let mut r = root();
+        r.new_project("Кухня", 5000.0, 4000.0, 3000.0, VIEWPORT)
+            .unwrap();
+        let insets = docker::insets(false);
+        let (_, free_height) = insets.free_size(VIEWPORT);
+        let room = r.state.engine.project().room;
+        let plain = Camera::for_view(crate::document::View::Perspective, &room, VIEWPORT);
+        assert!(
+            r.state.camera.distance > plain.distance + 1.0,
+            "the new project must be framed in the free area: {} vs {}",
+            r.state.camera.distance,
+            plain.distance
+        );
+        let mut span = (f64::MAX, f64::MIN);
+        for corner in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(5000.0, 4000.0, 3000.0),
+            Vec3::new(5000.0, 0.0, 0.0),
+            Vec3::new(0.0, 4000.0, 3000.0),
+        ] {
+            let (_, y) = r
+                .state
+                .camera
+                .project(corner, VIEWPORT)
+                .unwrap_or_else(|| panic!("corner {corner:?} must be visible"));
+            assert!(
+                y >= insets.top - 1.0,
+                "corner {corner:?} hides under the Toolbar at y={y}"
+            );
+            assert!(
+                y <= insets.top + free_height + 1.0,
+                "corner {corner:?} hides under the Status line at y={y}"
+            );
+            span.0 = span.0.min(y);
+            span.1 = span.1.max(y);
+        }
+        assert!(
+            span.1 - span.0 <= free_height + 1.0,
+            "the room spans {} px but the free area is only {free_height} px tall",
+            span.1 - span.0
+        );
     }
 
     #[test]

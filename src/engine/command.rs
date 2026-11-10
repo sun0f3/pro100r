@@ -9,6 +9,14 @@ pub enum EditKind {
     Properties,
 }
 
+/// One panel's complete before/after state inside a batched command.
+#[derive(Clone, Debug)]
+pub struct PanelChange {
+    pub index: usize,
+    pub before: Panel,
+    pub after: Panel,
+}
+
 /// A user-visible edit. Every command can be applied and inverted.
 /// Commands never depend on the UI.
 ///
@@ -30,6 +38,12 @@ pub enum Command {
         after: Panel,
         kind: EditKind,
     },
+    /// Several panels changed in one user action (e.g. align), so undo
+    /// restores all of them in one step.
+    ReplacePanels {
+        changes: Vec<PanelChange>,
+        kind: EditKind,
+    },
 }
 
 impl Command {
@@ -42,6 +56,11 @@ impl Command {
             }
             Command::ReplacePanel { index, after, .. } => {
                 panels[*index] = after.clone();
+            }
+            Command::ReplacePanels { changes, .. } => {
+                for change in changes {
+                    panels[change.index] = change.after.clone();
+                }
             }
         }
     }
@@ -66,6 +85,17 @@ impl Command {
                 index: *index,
                 before: after.clone(),
                 after: before.clone(),
+                kind: *kind,
+            },
+            Command::ReplacePanels { changes, kind } => Command::ReplacePanels {
+                changes: changes
+                    .iter()
+                    .map(|change| PanelChange {
+                        index: change.index,
+                        before: change.after.clone(),
+                        after: change.before.clone(),
+                    })
+                    .collect(),
                 kind: *kind,
             },
         }

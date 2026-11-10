@@ -17,9 +17,8 @@ fn main() {
         let scene = SceneDescription::build(
             &project,
             &camera,
-            None,
-            None,
             &EngineConflictReport::default(),
+            &pro100r::scene::describe::SceneOptions::new(view),
         );
         let mut out = String::new();
         for p in &scene.primitives {
@@ -43,7 +42,9 @@ fn main() {
                         ));
                     }
                 }
-                ScenePrimitive::Line { from, to, color } => {
+                ScenePrimitive::Line {
+                    from, to, color, ..
+                } => {
                     if let (Some(a), Some(b)) = (
                         camera.project(*from, VIEWPORT),
                         camera.project(*to, VIEWPORT),

@@ -1,5 +1,5 @@
 use crate::document::{CollisionMode, Panel, Project, View};
-use crate::engine::command::{Command, EditKind, History};
+use crate::engine::command::{Command, EditKind, History, PanelChange};
 
 /// The engine: owns the live document — the project, the current view, and
 /// the collision mode — and every edit goes through it as a `Command`.
@@ -104,6 +104,33 @@ impl Engine {
         };
         self.project.panels.remove(index);
         self.history.push(Command::DeletePanel { index, panel });
+        true
+    }
+
+    /// Replaces several panels in one user action, so undo restores all of
+    /// them at once. Returns false when any index is out of range or nothing
+    /// changed.
+    pub fn replace_panels(&mut self, changes: Vec<(usize, Panel)>, kind: EditKind) -> bool {
+        let mut prepared = Vec::with_capacity(changes.len());
+        for (index, after) in changes {
+            let Some(before) = self.project.panels.get(index).cloned() else {
+                return false;
+            };
+            if before != after {
+                prepared.push(PanelChange {
+                    index,
+                    before,
+                    after,
+                });
+            }
+        }
+        if prepared.is_empty() {
+            return false;
+        }
+        self.apply(Command::ReplacePanels {
+            changes: prepared,
+            kind,
+        });
         true
     }
 

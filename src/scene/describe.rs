@@ -1,12 +1,13 @@
-use crate::document::{Panel, Project, Room};
+use crate::document::{Panel, Project, Room, View};
 use crate::engine::collision::EngineConflictReport;
 use crate::geometry::{Aabb, Vec3};
 use crate::scene::camera::Camera;
-use crate::scene::pick::{visible_surfaces, ActiveSurface};
+use crate::scene::pick::{active_surfaces, ActiveSurface};
 use crate::theme::scene;
 
 /// One drawable primitive. Quads are filled faces; lines are silhouette
 /// edges. Colors are RGBA in 0..1; the alpha is honoured by the front end.
+/// `width` is in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScenePrimitive {
     Quad {
@@ -17,6 +18,7 @@ pub enum ScenePrimitive {
         from: Vec3,
         to: Vec3,
         color: [f32; 4],
+        width: f32,
     },
 }
 
@@ -28,6 +30,42 @@ impl ScenePrimitive {
             ScenePrimitive::Line { color, .. } => color,
         };
         color[0] > 0.6 && color[1] < 0.35 && color[2] < 0.35
+    }
+}
+
+/// What the scene should show beyond the document itself. Rendering options
+/// are presentation state: they never enter the document or the undo history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneOptions {
+    /// Which standard view is active. Decides the room surfaces on screen.
+    pub view: View,
+    /// Every selected panel. The last entry is the primary selection, which
+    /// owns the resize handles.
+    pub selection: Vec<usize>,
+    /// The panel under the pointer.
+    pub hover: Option<usize>,
+    /// Draw the selected panel's footprint on the visible room surfaces.
+    /// Only effective in Perspective.
+    pub shadows: bool,
+    /// The future X-ray mode: show hidden faces and edges too. Off by default.
+    pub xray: bool,
+}
+
+impl SceneOptions {
+    /// Options for a view with nothing selected and every presentation
+    /// feature off.
+    pub fn new(view: View) -> Self {
+        Self {
+            view,
+            selection: Vec::new(),
+            hover: None,
+            shadows: false,
+            xray: false,
+        }
+    }
+
+    pub fn is_selected(&self, index: usize) -> bool {
+        self.selection.contains(&index)
     }
 }
 
@@ -44,75 +82,124 @@ const GRID_STEP: f64 = 500.0; // room grid, 500 mm
 const AXIS_LENGTH_FRACTION: f64 = 0.4;
 
 impl SceneDescription {
-    /// Describes the scene: the room's interior surfaces (the far walls and
-    /// the floor or ceiling) with a grid, the world axes at the room origin,
-    /// then every panel with six lit faces and silhouette edges, selection
-    /// highlighting, and conflict markers.
+    /// Describes the scene: the room's visible surfaces with a grid, the
+    /// world axes at the visible interior corner, then every panel with lit
+    /// faces and silhouette edges, selection highlighting, and conflict
+    /// markers.
+    ///
+    /// `options.view` decides which room surfaces exist on screen:
+    /// Perspective shows the three far surfaces, a standard view exactly one.
+    /// The near walls are never painted, so the user can never see five
+    /// interior planes at once.
     pub fn build(
         project: &Project,
         camera: &Camera,
-        selection: Option<usize>,
-        hover: Option<usize>,
         conflicts: &EngineConflictReport,
+        options: &SceneOptions,
     ) -> SceneDescription {
         let room = &project.room;
         let bounds = room.bounds();
         let mut primitives = Vec::new();
+        let surfaces = active_surfaces(options.view, camera);
 
-        // The room's interior surfaces and a grid on them. The near walls
-        // are left out: the camera stands outside the room and looks in.
-        for surface in visible_surfaces(camera) {
-            let quad = surface_quad(surface, &bounds);
+        // The room's visible surfaces and a grid on them. The near walls are
+        // left out: the camera stands outside the room and looks in.
+        for surface in &surfaces {
+            let quad = surface_quad(*surface, &bounds);
             primitives.push(ScenePrimitive::Quad {
                 corners: quad,
                 color: scene::ROOM,
             });
-            for line in surface_grid(surface, &bounds) {
+            for line in surface_grid(*surface, &bounds) {
                 primitives.push(ScenePrimitive::Line {
                     from: line.0,
                     to: line.1,
                     color: scene::GRID,
+                    width: 1.0,
                 });
             }
         }
 
         // The world axes at the visible interior corner, over the room and
         // under the panels.
-        primitives.extend(axis_triad(room, camera));
+        primitives.extend(axis_triad(room, &surfaces));
+
+        // The Dev tab's shadow setting: project the selected panel onto every
+        // visible room surface. Perspective only, and only with a selection.
+        if options.shadows && options.view == View::Perspective {
+            if let Some(index) = options.selection.last() {
+                if let Some(panel) = project.panels.get(*index) {
+                    for surface in &surfaces {
+                        if let Some(quad) = shadow_quad(panel, *surface, &bounds) {
+                            primitives.push(ScenePrimitive::Quad {
+                                corners: quad,
+                                color: scene::SHADOW,
+                            });
+                        }
+                    }
+                }
+            }
+        }
 
         for (index, panel) in project.panels.iter().enumerate() {
-            let selected = selection == Some(index);
-            let hovered = hover == Some(index);
+            let selected = options.is_selected(index);
+            let hovered = options.hover == Some(index);
             let conflicting = conflicts.conflicting.contains(&index);
-
-            // Six lit faces.
-            for face in box_faces(&panel.aabb()) {
+            let aabb = panel.aabb();
+            let faces = box_faces(&aabb);
+            // A face is visible when its outward normal points toward the
+            // camera. The hidden faces are not painted unless the X-ray
+            // option asks for them, so the panel reads as a solid.
+            let face_visible: Vec<bool> = faces
+                .iter()
+                .map(|face| face_toward_camera(face, camera))
+                .collect();
+            for (face, visible) in faces.iter().zip(&face_visible) {
+                if !*visible && !options.xray {
+                    continue;
+                }
+                let color = if *visible {
+                    lit_color(panel, face.normal, selected)
+                } else {
+                    with_alpha(lit_color(panel, face.normal, selected), 0.25)
+                };
                 primitives.push(ScenePrimitive::Quad {
                     corners: face.corners,
-                    color: lit_color(panel, face.normal, selected),
+                    color,
                 });
             }
-            // Silhouette edges.
-            for edge in box_edges(&panel.aabb()) {
+            // Only edges touching a visible face are drawn. An edge with two
+            // hidden faces lies behind the solid and stays invisible by
+            // default; the X-ray option brings it back.
+            for edge in box_edges(&aabb) {
+                if !options.xray && !edge.faces.iter().any(|face| face_visible[*face]) {
+                    continue;
+                }
+                let (color, width) = if selected {
+                    (scene::SELECTION_EDGE, 3.0)
+                } else if hovered {
+                    (scene::HOVER, 2.0)
+                } else {
+                    (scene::EDGE, 1.0)
+                };
                 primitives.push(ScenePrimitive::Line {
-                    from: edge.0,
-                    to: edge.1,
-                    color: if selected {
-                        scene::SELECTION
-                    } else if hovered {
-                        scene::HOVER
-                    } else {
-                        scene::EDGE
-                    },
+                    from: edge.from,
+                    to: edge.to,
+                    color,
+                    width,
                 });
             }
             // Conflict markers: red edges for every conflicting panel.
             if conflicting {
-                for edge in box_edges(&panel.aabb()) {
+                for edge in box_edges(&aabb) {
+                    if !options.xray && !edge.faces.iter().any(|face| face_visible[*face]) {
+                        continue;
+                    }
                     primitives.push(ScenePrimitive::Line {
-                        from: edge.0,
-                        to: edge.1,
+                        from: edge.from,
+                        to: edge.to,
                         color: scene::CONFLICT,
+                        width: 2.0,
                     });
                 }
                 // The selected conflicting panel additionally shows a
@@ -131,6 +218,97 @@ impl SceneDescription {
         }
 
         SceneDescription { primitives }
+    }
+}
+
+/// True when a face's outward normal points toward the camera. For an
+/// orthographic camera the position is irrelevant: every ray travels along
+/// the view direction, so the normal is compared with −view.
+fn face_toward_camera(face: &Face, camera: &Camera) -> bool {
+    if camera.is_orthographic() {
+        face.normal.dot(camera.view_direction()) < -1e-9
+    } else {
+        let center = (face.corners[0] + face.corners[1] + face.corners[2] + face.corners[3]) * 0.25;
+        face.normal.dot(camera.position() - center) > 1e-9
+    }
+}
+
+/// The colour with a replaced alpha.
+fn with_alpha(mut color: [f32; 4], alpha: f32) -> [f32; 4] {
+    color[3] = alpha;
+    color
+}
+
+/// The selected panel's footprint on a visible room surface: its extent on
+/// the two in-plane axes, clipped to the surface, inset half a millimetre into
+/// the room so it paints over the surface instead of z-fighting with it.
+fn shadow_quad(panel: &Panel, surface: ActiveSurface, room: &Aabb) -> Option<[Vec3; 4]> {
+    const INSET: f64 = 0.5;
+    let aabb = panel.aabb();
+    let (room_min, room_max) = (room.min, room.max);
+    let (min, max) = (aabb.min, aabb.max);
+    let clamp = |value: f64, low: f64, high: f64| value.clamp(low, high);
+    match surface {
+        ActiveSurface::Floor | ActiveSurface::Ceiling => {
+            let z = if surface == ActiveSurface::Floor {
+                room_min.z + INSET
+            } else {
+                room_max.z - INSET
+            };
+            let x0 = clamp(min.x, room_min.x, room_max.x);
+            let x1 = clamp(max.x, room_min.x, room_max.x);
+            let y0 = clamp(min.y, room_min.y, room_max.y);
+            let y1 = clamp(max.y, room_min.y, room_max.y);
+            if x1 <= x0 || y1 <= y0 {
+                return None;
+            }
+            Some([
+                Vec3::new(x0, y0, z),
+                Vec3::new(x1, y0, z),
+                Vec3::new(x1, y1, z),
+                Vec3::new(x0, y1, z),
+            ])
+        }
+        ActiveSurface::Left | ActiveSurface::Right => {
+            let x = if surface == ActiveSurface::Left {
+                room_min.x + INSET
+            } else {
+                room_max.x - INSET
+            };
+            let y0 = clamp(min.y, room_min.y, room_max.y);
+            let y1 = clamp(max.y, room_min.y, room_max.y);
+            let z0 = clamp(min.z, room_min.z, room_max.z);
+            let z1 = clamp(max.z, room_min.z, room_max.z);
+            if y1 <= y0 || z1 <= z0 {
+                return None;
+            }
+            Some([
+                Vec3::new(x, y0, z0),
+                Vec3::new(x, y1, z0),
+                Vec3::new(x, y1, z1),
+                Vec3::new(x, y0, z1),
+            ])
+        }
+        ActiveSurface::Front | ActiveSurface::Back => {
+            let y = if surface == ActiveSurface::Back {
+                room_min.y + INSET
+            } else {
+                room_max.y - INSET
+            };
+            let x0 = clamp(min.x, room_min.x, room_max.x);
+            let x1 = clamp(max.x, room_min.x, room_max.x);
+            let z0 = clamp(min.z, room_min.z, room_max.z);
+            let z1 = clamp(max.z, room_min.z, room_max.z);
+            if x1 <= x0 || z1 <= z0 {
+                return None;
+            }
+            Some([
+                Vec3::new(x0, y, z0),
+                Vec3::new(x1, y, z0),
+                Vec3::new(x1, y, z1),
+                Vec3::new(x0, y, z1),
+            ])
+        }
     }
 }
 
@@ -168,15 +346,17 @@ fn conflict_region(
 
 /// The world axes as three coloured lines from the visible interior corner
 /// of the room: X red, Y green, Z blue. The corner is the common corner of
-/// the three visible surfaces, and each axis runs from it along that
-/// surface's inward normal — so the triad lies exactly on the room edges
-/// that meet in the corner. Its length scales with the smallest room
-/// dimension so the triad reads at any room size.
-fn axis_triad(room: &Room, camera: &Camera) -> [ScenePrimitive; 3] {
+/// the visible surfaces, and each axis runs from it along that surface's
+/// inward normal — so the triad lies exactly on the room edges that meet in
+/// the corner. Surfaces that are not painted in the current view leave their
+/// axis pointing into the room from the origin corner, so the triad stays
+/// three-dimensional in the standard views. Its length scales with the
+/// smallest room dimension so the triad reads at any room size.
+fn axis_triad(room: &Room, surfaces: &[ActiveSurface]) -> [ScenePrimitive; 3] {
     let bounds = room.bounds();
     let mut corner = Vec3::ZERO;
-    let mut directions = [Vec3::ZERO; 3];
-    for surface in visible_surfaces(camera) {
+    let mut directions = [Vec3::new(1.0, 1.0, 1.0); 3];
+    for surface in surfaces {
         let (index, plane, inward) = match surface {
             ActiveSurface::Left => (0, bounds.min.x, 1.0),
             ActiveSurface::Right => (0, bounds.max.x, -1.0),
@@ -193,6 +373,7 @@ fn axis_triad(room: &Room, camera: &Camera) -> [ScenePrimitive; 3] {
         from: corner,
         to: corner + direction * length,
         color,
+        width: 1.0,
     };
     [
         line(directions[0], scene::AXIS_X),
@@ -377,8 +558,17 @@ fn box_faces(aabb: &Aabb) -> Vec<Face> {
     ]
 }
 
-/// The 12 silhouette edges of an axis-aligned box.
-fn box_edges(aabb: &Aabb) -> Vec<(Vec3, Vec3)> {
+/// One edge of a box and the indices of its two adjacent faces in
+/// [`box_faces`] order.
+struct Edge {
+    from: Vec3,
+    to: Vec3,
+    faces: [usize; 2],
+}
+
+/// The 12 edges of an axis-aligned box with their adjacent faces. Face order
+/// is `[+Z, -Z, +X, -X, +Y, -Y]`.
+fn box_edges(aabb: &Aabb) -> Vec<Edge> {
     let (min, max) = (aabb.min, aabb.max);
     let c = [
         Vec3::new(min.x, min.y, min.z),
@@ -390,19 +580,24 @@ fn box_edges(aabb: &Aabb) -> Vec<(Vec3, Vec3)> {
         Vec3::new(max.x, max.y, max.z),
         Vec3::new(min.x, max.y, max.z),
     ];
+    let edge = |from: usize, to: usize, faces: [usize; 2]| Edge {
+        from: c[from],
+        to: c[to],
+        faces,
+    };
     vec![
-        (c[0], c[1]),
-        (c[1], c[2]),
-        (c[2], c[3]),
-        (c[3], c[0]),
-        (c[4], c[5]),
-        (c[5], c[6]),
-        (c[6], c[7]),
-        (c[7], c[4]),
-        (c[0], c[4]),
-        (c[1], c[5]),
-        (c[2], c[6]),
-        (c[3], c[7]),
+        edge(0, 1, [1, 5]),
+        edge(1, 2, [1, 2]),
+        edge(2, 3, [1, 4]),
+        edge(3, 0, [1, 3]),
+        edge(4, 5, [0, 5]),
+        edge(5, 6, [0, 2]),
+        edge(6, 7, [0, 4]),
+        edge(7, 4, [0, 3]),
+        edge(0, 4, [3, 5]),
+        edge(1, 5, [2, 5]),
+        edge(2, 6, [2, 4]),
+        edge(3, 7, [3, 4]),
     ]
 }
 
@@ -426,7 +621,7 @@ fn lit_color(panel: &Panel, normal: Vec3, selected: bool) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::View;
+    use crate::document::{Orientation, Panel, View};
     use crate::engine::collision::EngineConflictReport;
     use crate::scene::camera::{Camera, VIEWPORT};
 
@@ -435,12 +630,59 @@ mod tests {
     }
 
     fn scene(camera: &Camera) -> SceneDescription {
+        scene_for(View::Perspective, camera)
+    }
+
+    /// A project with one shelf panel in the middle of the room.
+    fn project_with_panel() -> Project {
+        let mut project = project();
+        project.panels.push(Panel::new(
+            Vec3::new(2000.0, 1500.0, 1000.0),
+            Orientation::LengthAlongX,
+        ));
+        project
+    }
+
+    /// Builds the scene for `project` with explicit options.
+    fn scene_of(project: &Project, camera: &Camera, options: SceneOptions) -> SceneDescription {
+        SceneDescription::build(project, camera, &EngineConflictReport::default(), &options)
+    }
+
+    /// The panel's face quads: everything that is not the room fill.
+    fn panel_quads(scene: &SceneDescription) -> Vec<[Vec3; 4]> {
+        scene
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                ScenePrimitive::Quad { corners, color } if *color != scene::ROOM => Some(*corners),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The ordinary panel edge lines (not axes, grid, or conflict markers).
+    fn panel_edges(scene: &SceneDescription) -> Vec<(Vec3, Vec3, f32)> {
+        scene
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                ScenePrimitive::Line {
+                    from,
+                    to,
+                    color,
+                    width,
+                } if *color == scene::EDGE => Some((*from, *to, *width)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn scene_for(view: View, camera: &Camera) -> SceneDescription {
         SceneDescription::build(
             &project(),
             camera,
-            None,
-            None,
             &EngineConflictReport::default(),
+            &SceneOptions::new(view),
         )
     }
 
@@ -468,6 +710,254 @@ mod tests {
         assert_eq!(room_quads, 3, "the three interior surfaces are drawn");
     }
 
+    /// Every `scene::ROOM` quad in the description.
+    fn room_quads(scene: &SceneDescription) -> Vec<[Vec3; 4]> {
+        scene
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                ScenePrimitive::Quad { corners, color } if *color == scene::ROOM => Some(*corners),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_standard_view_paints_exactly_one_room_surface() {
+        let room = project().room;
+        let cases = [
+            (View::Front, 1, 3000.0),
+            (View::Rear, 1, 0.0),
+            (View::Top, 2, 0.0),
+            (View::Bottom, 2, 2500.0),
+        ];
+        for (view, axis, plane) in cases {
+            let camera = Camera::for_view(view, &room, VIEWPORT);
+            let quads = room_quads(&scene_for(view, &camera));
+            assert_eq!(
+                quads.len(),
+                1,
+                "{view:?} must paint exactly one room surface"
+            );
+            for corner in &quads[0] {
+                assert_eq!(
+                    corner.component(axis),
+                    plane,
+                    "{view:?} must paint the surface with {} = {plane}",
+                    ["X", "Y", "Z"][axis]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn perspective_never_paints_more_than_three_room_surfaces() {
+        let room = project().room;
+        let mut camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        // A full orbit, including the angles that would expose the interior
+        // planes if the near walls were painted.
+        for _ in 0..24 {
+            let quads = room_quads(&scene(&camera));
+            assert_eq!(quads.len(), 3, "Perspective paints the three far surfaces");
+            camera.orbit(std::f64::consts::TAU / 24.0, 0.1);
+        }
+    }
+
+    #[test]
+    fn a_panel_paints_only_the_faces_toward_the_camera() {
+        let project = project_with_panel();
+        let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+        let scene = scene_of(&project, &camera, SceneOptions::new(View::Perspective));
+        let quads = panel_quads(&scene);
+        assert_eq!(quads.len(), 3, "a solid panel shows three visible faces");
+        // The default perspective camera stands on +X, -Y, +Z, so the visible
+        // faces are x = max, y = min, z = max.
+        for corners in &quads {
+            let on_visible_plane = corners.iter().all(|c| c.x == 2300.0)
+                || corners.iter().all(|c| c.y == 1300.0)
+                || corners.iter().all(|c| c.z == 1008.0);
+            assert!(on_visible_plane, "a hidden face was painted: {corners:?}");
+        }
+    }
+
+    #[test]
+    fn only_edges_belonging_to_a_visible_face_are_painted() {
+        let project = project_with_panel();
+        let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+        let scene = scene_of(&project, &camera, SceneOptions::new(View::Perspective));
+        // Three visible faces of a box contribute nine distinct edges; the
+        // three edges hidden behind the solid are omitted.
+        assert_eq!(panel_edges(&scene).len(), 9);
+    }
+
+    #[test]
+    fn the_visible_face_set_follows_the_camera() {
+        let project = project_with_panel();
+        let mut camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+        camera.orbit(std::f64::consts::PI, 0.0);
+        let scene = scene_of(&project, &camera, SceneOptions::new(View::Perspective));
+        let quads = panel_quads(&scene);
+        assert_eq!(quads.len(), 3);
+        for corners in &quads {
+            // Orbiting by π puts the camera on -X, +Y, +Z: the visible
+            // faces are x = min, y = max, z = max.
+            let on_visible_plane = corners.iter().all(|c| c.x == 1700.0)
+                || corners.iter().all(|c| c.y == 1700.0)
+                || corners.iter().all(|c| c.z == 1008.0);
+            assert!(
+                on_visible_plane,
+                "the face set must flip with the camera: {corners:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn xray_shows_every_face_and_edge() {
+        let project = project_with_panel();
+        let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+        let mut options = SceneOptions::new(View::Perspective);
+        options.xray = true;
+        let scene = scene_of(&project, &camera, options);
+        assert_eq!(panel_quads(&scene).len(), 6, "X-ray shows all six faces");
+        assert_eq!(
+            panel_edges(&scene).len(),
+            12,
+            "X-ray shows all twelve edges"
+        );
+        // Hidden faces are translucent, the visible ones stay opaque.
+        let mut hidden = 0;
+        for primitive in &scene.primitives {
+            let ScenePrimitive::Quad { corners, color } = primitive else {
+                continue;
+            };
+            if *color == scene::ROOM {
+                continue;
+            }
+            let fully_on_visible_plane = corners.iter().all(|c| c.x == 2300.0)
+                || corners.iter().all(|c| c.y == 1300.0)
+                || corners.iter().all(|c| c.z == 1008.0);
+            if fully_on_visible_plane {
+                assert_eq!(color[3], 1.0, "a visible face stays opaque");
+            } else {
+                hidden += 1;
+                assert_eq!(color[3], 0.25, "a hidden face is translucent in X-ray");
+            }
+        }
+        assert_eq!(hidden, 3, "three faces are hidden from the camera");
+    }
+
+    #[test]
+    fn a_selected_panel_is_blue_and_thirty_percent_translucent() {
+        let project = project_with_panel();
+        let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+        let mut options = SceneOptions::new(View::Perspective);
+        options.selection.push(0);
+        let scene = scene_of(&project, &camera, options);
+        let mut selected_faces = 0;
+        for primitive in &scene.primitives {
+            let ScenePrimitive::Quad { color, .. } = primitive else {
+                continue;
+            };
+            if *color == scene::ROOM {
+                continue;
+            }
+            selected_faces += 1;
+            assert_eq!(color[3], 0.30, "selection fill is 30 % opaque");
+            assert!(
+                color[2] > color[0],
+                "the selection fill must be blue, got {color:?}"
+            );
+        }
+        assert_eq!(selected_faces, 3, "all visible faces are highlighted");
+        let bold_black: Vec<&ScenePrimitive> = scene
+            .primitives
+            .iter()
+            .filter(|primitive| {
+                matches!(
+                    primitive,
+                    ScenePrimitive::Line {
+                        color,
+                        width,
+                        ..
+                    } if *color == scene::SELECTION_EDGE && *width >= 3.0
+                )
+            })
+            .collect();
+        assert_eq!(bold_black.len(), 9, "the visible edges are bold black");
+    }
+
+    #[test]
+    fn an_unselected_panel_keeps_its_material_color() {
+        let project = project_with_panel();
+        let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+        let scene = scene_of(&project, &camera, SceneOptions::new(View::Perspective));
+        for primitive in &scene.primitives {
+            let ScenePrimitive::Quad { color, .. } = primitive else {
+                continue;
+            };
+            if *color == scene::ROOM {
+                continue;
+            }
+            assert_eq!(color[3], 1.0, "an unselected face is opaque");
+            assert_ne!(*color, scene::SELECTION, "no selection highlight");
+        }
+    }
+
+    fn shadow_quads(scene: &SceneDescription) -> Vec<[Vec3; 4]> {
+        scene
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                ScenePrimitive::Quad { corners, color } if *color == scene::SHADOW => {
+                    Some(*corners)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shadows_project_the_selected_panel_onto_the_visible_surfaces() {
+        let project = project_with_panel();
+        let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+        let mut options = SceneOptions::new(View::Perspective);
+        options.selection.push(0);
+        options.shadows = true;
+        let scene = scene_of(&project, &camera, options);
+        let shadows = shadow_quads(&scene);
+        assert_eq!(shadows.len(), 3, "one shadow per visible surface");
+        for corners in &shadows {
+            let on_left = corners.iter().all(|c| c.x == 0.5);
+            let on_front = corners.iter().all(|c| c.y == 2999.5);
+            let on_floor = corners.iter().all(|c| c.z == 0.5);
+            assert!(
+                on_left || on_front || on_floor,
+                "the shadow must lie on a visible surface: {corners:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shadows_render_only_in_perspective() {
+        let project = project_with_panel();
+        let camera = Camera::for_view(View::Front, &project.room, VIEWPORT);
+        let mut options = SceneOptions::new(View::Front);
+        options.selection.push(0);
+        options.shadows = true;
+        let scene = scene_of(&project, &camera, options);
+        assert!(shadow_quads(&scene).is_empty());
+    }
+
+    #[test]
+    fn shadows_need_a_selected_panel() {
+        let project = project_with_panel();
+        let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+        let mut options = SceneOptions::new(View::Perspective);
+        options.shadows = true;
+        let scene = scene_of(&project, &camera, options);
+        assert!(shadow_quads(&scene).is_empty());
+    }
+
     #[test]
     fn the_scene_draws_the_three_world_axes_at_the_visible_corner() {
         let camera = Camera::for_view(View::Perspective, &project().room, VIEWPORT);
@@ -476,9 +966,9 @@ mod tests {
             .primitives
             .iter()
             .filter_map(|primitive| match primitive {
-                ScenePrimitive::Line { from, to, color }
-                    if [scene::AXIS_X, scene::AXIS_Y, scene::AXIS_Z].contains(color) =>
-                {
+                ScenePrimitive::Line {
+                    from, to, color, ..
+                } if [scene::AXIS_X, scene::AXIS_Y, scene::AXIS_Z].contains(color) => {
                     Some((*from, *to, *color))
                 }
                 _ => None,

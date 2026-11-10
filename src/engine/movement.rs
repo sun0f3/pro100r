@@ -194,6 +194,101 @@ pub fn resize_axis(
     Some(resized)
 }
 
+/// Resizes the panel from a corner handle.
+///
+/// `axes` are the handle's in-plane axes and side signs (`+1` when the handle
+/// sits on the panel's max side, `-1` for the min side). `target` is the
+/// dragged corner in room coordinates; the diagonally opposite in-plane corner
+/// stays fixed. Locked dimensions and the face-normal axis are ignored. In
+/// Basic mode a growth stops at the room wall or a neighbour, exactly like
+/// [`resize_axis`].
+#[allow(clippy::too_many_arguments)]
+pub fn resize_corner(
+    panel: &Panel,
+    index: usize,
+    panels: &[Panel],
+    room: &Room,
+    normal: Axis,
+    axes: &[(Axis, f64)],
+    target: Vec3,
+    mode: CollisionMode,
+    bypass: bool,
+) -> Option<Panel> {
+    use crate::geometry::bounds::limits_for_axis;
+
+    let mut resized = panel.clone();
+    let mut changed = false;
+    for (axis, sign) in axes {
+        let axis = *axis;
+        if axis == normal || dimension_locked(panel, axis) {
+            continue;
+        }
+        let axis_index = axis.index();
+        let aabb = resized.aabb();
+        let extent = aabb.size().component(axis_index);
+        let min = aabb.min.component(axis_index);
+        let max = aabb.max.component(axis_index);
+        let desired = target.component(axis_index);
+        let (fixed_coord, mut new_extent) = if *sign > 0.0 {
+            (min, desired - min)
+        } else {
+            (max, max - desired)
+        };
+        if new_extent <= 0.0 {
+            continue;
+        }
+        if new_extent > extent && !bypass && mode == CollisionMode::Basic {
+            let others: Vec<crate::geometry::Aabb> = panels
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, p)| p.aabb())
+                .collect();
+            let limits = limits_for_axis(&room.bounds(), &aabb, &others, axis_index, *sign);
+            let allowed_extent = if *sign > 0.0 {
+                limits.max + extent - min
+            } else {
+                max - limits.min
+            };
+            new_extent = new_extent.min(allowed_extent);
+        }
+        if new_extent <= 0.0 {
+            continue;
+        }
+        set_dimension(&mut resized, axis, new_extent);
+        let new_center = if *sign > 0.0 {
+            fixed_coord + new_extent / 2.0
+        } else {
+            fixed_coord - new_extent / 2.0
+        };
+        resized.position = resized.position.with_component(axis_index, new_center);
+        changed = true;
+    }
+    changed.then_some(resized)
+}
+
+/// Whether the panel dimension running along `axis` is locked.
+fn dimension_locked(panel: &Panel, axis: Axis) -> bool {
+    if panel.axis_for_length() == axis {
+        panel.locks.length
+    } else if panel.axis_for_width() == axis {
+        panel.locks.width
+    } else {
+        panel.locks.thickness
+    }
+}
+
+/// Sets the panel dimension that runs along `axis`.
+fn set_dimension(panel: &mut Panel, axis: Axis, extent: f64) {
+    if panel.axis_for_length() == axis {
+        panel.length = extent;
+    } else if panel.axis_for_width() == axis {
+        panel.width = extent;
+    } else {
+        panel.thickness = extent;
+    }
+}
+
 /// The room axis and sign a screen-space direction maps to for the current
 /// view, given the camera's world-space screen basis (right, up).
 ///
@@ -245,6 +340,98 @@ mod tests {
     use crate::document::Orientation;
     use crate::engine::movement::{keyboard_move_axes, KeyboardMove};
     use crate::geometry::Vec3;
+
+    #[test]
+    fn a_corner_drag_resizes_the_two_in_plane_dimensions() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panel = Panel::new(Vec3::new(300.0, 200.0, 500.0), Orientation::LengthAlongX);
+        let panels = vec![panel.clone()];
+        // The max/max corner of a 600 × 400 panel is (600, 400); drag it to
+        // (800, 600). The min/min corner (0, 0) must stay fixed.
+        let resized = resize_corner(
+            &panel,
+            0,
+            &panels,
+            &room,
+            Axis::Z,
+            &[(Axis::X, 1.0), (Axis::Y, 1.0)],
+            Vec3::new(800.0, 600.0, 508.0),
+            CollisionMode::Basic,
+            false,
+        )
+        .unwrap();
+        assert_eq!(resized.length, 800.0);
+        assert_eq!(resized.width, 600.0);
+        assert_eq!(resized.aabb().min, Vec3::new(0.0, 0.0, 492.0));
+    }
+
+    #[test]
+    fn a_corner_drag_on_the_min_side_keeps_the_max_corner_fixed() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panel = Panel::new(Vec3::new(1000.0, 200.0, 500.0), Orientation::LengthAlongX);
+        let panels = vec![panel.clone()];
+        // min X = 700, max X = 1300; drag the min corner to 500.
+        let resized = resize_corner(
+            &panel,
+            0,
+            &panels,
+            &room,
+            Axis::Z,
+            &[(Axis::X, -1.0)],
+            Vec3::new(500.0, 0.0, 492.0),
+            CollisionMode::Basic,
+            false,
+        )
+        .unwrap();
+        assert_eq!(resized.length, 800.0);
+        assert_eq!(resized.aabb().max.x, 1300.0, "the max corner stays fixed");
+        assert_eq!(resized.position.x, 900.0);
+    }
+
+    #[test]
+    fn a_locked_dimension_is_not_resized_by_a_corner_drag() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut panel = Panel::new(Vec3::new(300.0, 200.0, 500.0), Orientation::LengthAlongX);
+        panel.locks.width = true;
+        let panels = vec![panel.clone()];
+        let resized = resize_corner(
+            &panel,
+            0,
+            &panels,
+            &room,
+            Axis::Z,
+            &[(Axis::X, 1.0), (Axis::Y, 1.0)],
+            Vec3::new(800.0, 600.0, 508.0),
+            CollisionMode::Basic,
+            false,
+        )
+        .unwrap();
+        assert_eq!(resized.length, 800.0);
+        assert_eq!(resized.width, 400.0, "the locked width is untouched");
+    }
+
+    #[test]
+    fn a_corner_drag_stops_at_a_neighbour_in_basic_mode() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panel = Panel::new(Vec3::new(300.0, 200.0, 500.0), Orientation::LengthAlongX);
+        // A neighbour whose min X is 1000 caps the growth at x = 1000.
+        let neighbour = Panel::new(Vec3::new(1300.0, 200.0, 500.0), Orientation::LengthAlongX);
+        let panels = vec![panel.clone(), neighbour];
+        let resized = resize_corner(
+            &panel,
+            0,
+            &panels,
+            &room,
+            Axis::Z,
+            &[(Axis::X, 1.0)],
+            Vec3::new(2000.0, 0.0, 508.0),
+            CollisionMode::Basic,
+            false,
+        )
+        .unwrap();
+        assert_eq!(resized.length, 1000.0);
+        assert_eq!(resized.aabb().max.x, 1000.0);
+    }
 
     #[test]
     fn a_keyboard_move_is_one_millimetre() {

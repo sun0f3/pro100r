@@ -1,5 +1,5 @@
 use crate::app::root::RootView;
-use crate::app::AppState;
+use crate::app::{AppState, ToolbarTab};
 use crate::document::View;
 use crate::engine::movement::MoveDirection;
 use crate::theme::Tokens;
@@ -12,26 +12,68 @@ use gpui::{
 pub struct Toolbar;
 
 impl Toolbar {
-    /// Renders the toolbar row from the app state.
+    /// Renders the toolbar's content. The Docker owns the frame — placement,
+    /// height, background — so this is only the row of commands.
     pub fn render(state: &AppState, cx: &Context<RootView>) -> Div {
-        let t = Tokens::get();
         let mut row = div()
             .flex()
             .flex_row()
             .items_center()
             .w_full()
             .px_2()
-            .py_1()
             .gap_1()
-            .bg(rgb(t.panel))
-            .text_color(rgb(t.ink));
+            .text_color(rgb(Tokens::get().ink));
+
+        // Tabs. Dev holds scene settings that are not part of the normal
+        // editing workflow.
+        for (label, tab) in [("Main", ToolbarTab::Main), ("Dev", ToolbarTab::Dev)] {
+            let active = state.toolbar_tab == tab;
+            row = row.child(button(
+                label,
+                active,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.set_toolbar_tab(tab);
+                    cx.notify();
+                }),
+            ));
+        }
+        row = row.child(
+            div()
+                .px_1()
+                .text_color(rgb(Tokens::get().ink_muted))
+                .child("|"),
+        );
+
+        if state.toolbar_tab == ToolbarTab::Dev {
+            let shadows = if state.show_shadows {
+                "Shadows: On"
+            } else {
+                "Shadows: Off"
+            };
+            row = row.child(button(
+                shadows,
+                state.show_shadows,
+                cx.listener(|this, _event, _window, cx| {
+                    this.toggle_shadows();
+                    cx.notify();
+                }),
+            ));
+            row = row.child(
+                div()
+                    .px_2()
+                    .text_color(rgb(Tokens::get().ink_dim))
+                    .child("Perspective only"),
+            );
+            return row;
+        }
 
         // Add Panel: toggles the armed placement.
         row = row.child(button(
             "Add Panel",
             state.arming_add_panel,
-            cx.listener(|this, _event, _window, _cx| {
+            cx.listener(|this, _event, _window, cx| {
                 this.state.arming_add_panel = !this.state.arming_add_panel;
+                cx.notify();
             }),
         ));
 
@@ -40,8 +82,9 @@ impl Toolbar {
         row = row.child(if delete_enabled {
             enabled_row(
                 "Delete",
-                cx.listener(|this, _event, _window, _cx| {
+                cx.listener(|this, _event, _window, cx| {
                     this.delete_selected();
+                    cx.notify();
                 }),
             )
             .into_any_element()
@@ -56,8 +99,9 @@ impl Toolbar {
             row = row.child(if move_enabled {
                 enabled_row(
                     label,
-                    cx.listener(move |this, _event, _window, _cx| {
+                    cx.listener(move |this, _event, _window, cx| {
                         this.move_selected(direction);
+                        cx.notify();
                     }),
                 )
                 .into_any_element()
@@ -104,8 +148,9 @@ impl Toolbar {
         row = row.child(button(
             "Fullscreen",
             state.fullscreen,
-            cx.listener(|this, _event, _window, _cx| {
+            cx.listener(|this, _event, _window, cx| {
                 this.state.fullscreen = !this.state.fullscreen;
+                cx.notify();
             }),
         ));
         row
