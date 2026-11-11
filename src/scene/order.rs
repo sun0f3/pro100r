@@ -413,4 +413,35 @@ mod tests {
         assert!(!footprint(&panel, &camera).is_empty());
         assert_eq!(paint_order(&[panel], &camera), vec![0]);
     }
+
+    #[test]
+    fn a_pair_that_shares_no_pixel_adds_no_ordering() {
+        // The boxes are separated along Y, and the camera is on the second
+        // box's side, so the separating-axis rule WOULD put box 1 in front.
+        // Their silhouettes share no pixel, so the rule must stay silent and
+        // the centre-depth fallback must paint the farther box 1 first.
+        // Removing the silhouette gate adds the bogus relation and returns
+        // [0, 1] instead: the conservative-overlap alternative ADR-0005
+        // rejected.
+        let camera = Camera {
+            target: Vec3::ZERO,
+            distance: 1000.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            fov_degrees: 50.0,
+            projection: Projection::Perspective,
+        };
+        let a = box_at([-1.05, -773.35, -256.14], [76.27, -766.80, 64.54]);
+        let b = box_at([-636.65, -109.29, 255.44], [-411.84, 24.47, 465.18]);
+        assert!(
+            !silhouettes_overlap(&footprint(&a, &camera), &footprint(&b, &camera)),
+            "the two silhouettes must share no pixel"
+        );
+        assert_eq!(
+            in_front(&a, &b, &camera),
+            Some(false),
+            "box 1 is on the camera's side of the separating plane"
+        );
+        assert_eq!(paint_order(&[a, b], &camera), vec![1, 0]);
+    }
 }

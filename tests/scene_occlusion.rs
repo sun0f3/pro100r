@@ -8,6 +8,7 @@ use pro100r::io::storage;
 use pro100r::scene::camera::{Camera, Projection, VIEWPORT};
 use pro100r::scene::describe::{SceneDescription, SceneOptions, ScenePrimitive};
 use pro100r::scene::pick::ray_aabb;
+use pro100r::theme::scene;
 
 /// A quad's corners as order-independent bit patterns.
 type QuadKey = [[u64; 3]; 4];
@@ -114,6 +115,112 @@ fn quad_owner_runs(scene: &SceneDescription, owners: &QuadOwners) -> Vec<usize> 
     runs
 }
 
+/// A box edge's two endpoints as order-independent bit patterns.
+type EdgeKey = ([u64; 3], [u64; 3]);
+
+fn point_key(point: Vec3) -> [u64; 3] {
+    [point.x.to_bits(), point.y.to_bits(), point.z.to_bits()]
+}
+
+fn edge_key(from: Vec3, to: Vec3) -> EdgeKey {
+    let a = point_key(from);
+    let b = point_key(to);
+    if a <= b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+/// The twelve edges of a panel box, in `describe::box_edges` pairing.
+fn edge_keys(aabb: &Aabb) -> Vec<EdgeKey> {
+    let (min, max) = (aabb.min, aabb.max);
+    let corner = [
+        Vec3::new(min.x, min.y, min.z),
+        Vec3::new(max.x, min.y, min.z),
+        Vec3::new(max.x, max.y, min.z),
+        Vec3::new(min.x, max.y, min.z),
+        Vec3::new(min.x, min.y, max.z),
+        Vec3::new(max.x, min.y, max.z),
+        Vec3::new(max.x, max.y, max.z),
+        Vec3::new(min.x, max.y, max.z),
+    ];
+    const EDGES: [(usize, usize); 12] = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    EDGES
+        .iter()
+        .map(|&(from, to)| edge_key(corner[from], corner[to]))
+        .collect()
+}
+
+/// Edge endpoints → panel index. Panics when two panels share an entire
+/// edge exactly: the group check needs a unique owner.
+fn edge_owners(project: &Project) -> HashMap<EdgeKey, usize> {
+    let mut owners = HashMap::new();
+    for (index, panel) in project.panels.iter().enumerate() {
+        for key in edge_keys(&panel.aabb()) {
+            let previous = owners.insert(key, index);
+            assert!(
+                previous.is_none(),
+                "two panels share an edge exactly: {previous:?} and {index}"
+            );
+        }
+    }
+    owners
+}
+
+/// Conflict-volume quads → panel index, by exact face corners.
+fn conflict_volume_owners(conflicts: &EngineConflictReport) -> QuadOwners {
+    let mut owners = HashMap::new();
+    for (&panel, region) in &conflicts.outside_room {
+        for face in faces(region) {
+            owners.insert(quad_key(&face), panel);
+        }
+    }
+    owners
+}
+
+/// Panel indices of every owned primitive in paint order, consecutive
+/// duplicates collapsed. A panel that appears twice is split into two runs.
+fn panel_runs(
+    scene: &SceneDescription,
+    face_owners: &QuadOwners,
+    edge_owners: &HashMap<EdgeKey, usize>,
+    volume_owners: &QuadOwners,
+) -> Vec<usize> {
+    let mut runs = Vec::new();
+    for primitive in &scene.primitives {
+        let owner = match primitive {
+            ScenePrimitive::Quad { corners, .. } => face_owners
+                .get(&quad_key(corners))
+                .or_else(|| volume_owners.get(&quad_key(corners)))
+                .copied(),
+            ScenePrimitive::Line { from, to, .. } => {
+                edge_owners.get(&edge_key(*from, *to)).copied()
+            }
+        };
+        let Some(owner) = owner else {
+            continue;
+        };
+        if runs.last() != Some(&owner) {
+            runs.push(owner);
+        }
+    }
+    runs
+}
+
 fn scene_for(
     project: &Project,
     camera: &Camera,
@@ -145,20 +252,77 @@ fn qqq_paints_the_near_vertical_panel_last() {
 #[test]
 fn overlays_stay_inside_their_panel_group() {
     let project = qqq_project();
-    let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
-    let mut options = SceneOptions::new(View::Perspective);
-    options.selection = vec![0];
-    options.hover = Some(1);
+    let face_owners = quad_owners(&project);
+    let edge_owners = edge_owners(&project);
     let mut conflicts = EngineConflictReport::default();
     conflicts.conflicting.insert(1);
+    // Force the conflict-volume branch: with no partner and no outside
+    // region the branch is skipped and the volume would go untested.
+    let panel = project.panels[1].aabb();
+    let region = Aabb::new(
+        panel.min + Vec3::new(1.0, 1.0, 1.0),
+        panel.max - Vec3::new(1.0, 1.0, 1.0),
+    );
+    conflicts.outside_room.insert(1, region);
+    let volume_owners = conflict_volume_owners(&conflicts);
+
+    let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+    let mut options = SceneOptions::new(View::Perspective);
+    options.selection = vec![0, 1]; // both selected; 1 is the primary
+    options.hover = Some(2);
     let scene = scene_for(&project, &camera, &options, &conflicts);
-    let runs = quad_owner_runs(&scene, &quad_owners(&project));
+
+    // Faces, edge styling, red conflict lines, and the conflict volume all
+    // belong to a panel: any overlay painted in a second pass after every
+    // panel would put its owner into a second run.
+    let runs = panel_runs(&scene, &face_owners, &edge_owners, &volume_owners);
     assert_eq!(
         runs,
         vec![1, 2, 0],
-        "selection, hover, and conflict styling must not split a panel group \
-         or change the paint order; got {runs:?}"
+        "every Panel's faces, edges, selection/hover styling and conflict \
+         markers must form one contiguous run; got {runs:?}"
     );
+
+    let mut selection_edges = 0;
+    let mut hover_edges = 0;
+    let mut conflict_lines = 0;
+    let mut volume_quads = 0;
+    for primitive in &scene.primitives {
+        match primitive {
+            ScenePrimitive::Quad { corners, color } if *color == scene::CONFLICT_VOLUME => {
+                assert!(
+                    volume_owners.contains_key(&quad_key(corners)),
+                    "a conflict-volume quad must belong to a panel group"
+                );
+                volume_quads += 1;
+            }
+            ScenePrimitive::Line {
+                from, to, color, ..
+            } => {
+                let Some(&owner) = edge_owners.get(&edge_key(*from, *to)) else {
+                    continue;
+                };
+                if *color == scene::SELECTION_EDGE {
+                    assert!(
+                        owner == 0 || owner == 1,
+                        "selection edge belongs to panel {owner}, not a selected panel"
+                    );
+                    selection_edges += 1;
+                } else if *color == scene::HOVER {
+                    assert_eq!(owner, 2, "hover edge must belong to panel 2");
+                    hover_edges += 1;
+                } else if *color == scene::CONFLICT {
+                    assert_eq!(owner, 1, "conflict edge must belong to panel 1");
+                    conflict_lines += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(selection_edges > 0, "selection styling must be present");
+    assert!(hover_edges > 0, "hover styling must be present");
+    assert!(conflict_lines > 0, "conflict styling must be present");
+    assert_eq!(volume_quads, 6, "the selected conflict volume is drawn");
 }
 
 /// Screen sample grid: 24 × 18 cell centres.
