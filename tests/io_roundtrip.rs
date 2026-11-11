@@ -72,6 +72,61 @@ fn an_unknown_schema_version_is_reported() {
 }
 
 #[test]
+fn saving_to_an_explicit_path_creates_missing_directories() {
+    let dir = std::env::temp_dir().join("pro100r-save-to-test");
+    std::fs::remove_dir_all(&dir).ok();
+    let path = dir.join("nested").join("Кухня.json");
+    let (project, view, mode) = sample_project();
+
+    storage::save_to(&path, &project, view, mode).unwrap();
+
+    assert!(path.exists(), "the save must create the parent directory");
+    let (loaded, lview, lmode) = storage::load(&path).unwrap();
+    assert_eq!(loaded.name, "Кухня");
+    assert_eq!(loaded.panels.len(), 1);
+    assert_eq!(lview, View::Top);
+    assert_eq!(lmode, CollisionMode::Advanced);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_project_list_reads_the_names_and_skips_other_json() {
+    let dir = std::env::temp_dir().join("pro100r-project-list-test");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+    let file = ProjectFile::from_project(
+        &Project::new("Кухня", room),
+        View::Perspective,
+        CollisionMode::Basic,
+    );
+    std::fs::write(
+        dir.join("kitchen.json"),
+        serde_json::to_string(&file).unwrap(),
+    )
+    .unwrap();
+    let file = ProjectFile::from_project(
+        &Project::new("Спальня", room),
+        View::Top,
+        CollisionMode::Advanced,
+    );
+    std::fs::write(
+        dir.join("bedroom.json"),
+        serde_json::to_string(&file).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("notes.json"), "{\"not\": \"a project\"}").unwrap();
+
+    let mut names: Vec<String> = storage::list_projects_in(&dir)
+        .into_iter()
+        .map(|project| project.name)
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["Кухня".to_string(), "Спальня".to_string()]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn saving_and_loading_a_file_preserves_the_project() {
     let dir = std::env::temp_dir().join("pro100r-io-test");
     std::fs::create_dir_all(&dir).unwrap();

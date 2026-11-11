@@ -1,19 +1,34 @@
 use gpui::{
     div, prelude::*, rgb, ClickEvent, Context, Div, Stateful, StatefulInteractiveElement, Styled,
+    Subscription,
 };
 
 use crate::app::root::RootView;
+use crate::app::ShellRequest;
 use crate::document::{CollisionMode, Project, Room, View};
 use crate::engine::Engine;
 use crate::io::storage::{self, RecentProject};
 use crate::theme::Tokens;
 
-/// The application's root view: the startup form until a project is opened,
+/// The startup screen the application shows before a project is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StartupScreen {
+    /// Choose between creating a new project and opening a saved one.
+    #[default]
+    Choice,
+    /// Choose the new project's room dimensions.
+    Create,
+    /// Pick one of the saved project files.
+    Open,
+}
+
+/// The application's root view: the startup screen until a project is opened,
 /// then the editor.
 ///
 /// This gpui snapshot has no text-input element, so the room dimensions are
 /// chosen with step buttons (±100 mm); the name is generated. The data model
-/// accepts any valid name and dimensions through `new_project`.
+/// accepts any valid name and dimensions through `new_project`, and Save As
+/// renames the project once it is open.
 pub struct StartupView {
     /// `None` until a project is created or opened.
     editor: Option<gpui::Entity<RootView>>,
@@ -21,6 +36,11 @@ pub struct StartupView {
     pending: PendingRoom,
     /// A readable error from the last rejected action.
     error: Option<String>,
+    /// Which startup screen is showing.
+    screen: StartupScreen,
+    /// Keeps the editor's shell requests subscribed. Dropping it would stop
+    /// delivering them.
+    editor_subscription: Option<Subscription>,
 }
 
 /// The new-project form's room dimensions.
@@ -60,11 +80,42 @@ impl StartupView {
             editor: None,
             pending: PendingRoom::new(),
             error: None,
+            screen: StartupScreen::Choice,
+            editor_subscription: None,
         }
     }
 
+    /// The startup screen currently showing, or the last one chosen while the
+    /// editor is open.
+    pub fn screen(&self) -> StartupScreen {
+        self.screen
+    }
+
+    /// The open editor, if a project has been created or opened.
+    pub fn editor(&self) -> Option<&gpui::Entity<RootView>> {
+        self.editor.as_ref()
+    }
+
+    /// Shows the new-project form.
+    pub fn show_create(&mut self) {
+        self.screen = StartupScreen::Create;
+        self.error = None;
+    }
+
+    /// Shows the saved-project list.
+    pub fn show_open(&mut self) {
+        self.screen = StartupScreen::Open;
+        self.error = None;
+    }
+
+    /// Returns to the create/open choice.
+    pub fn show_choice(&mut self) {
+        self.screen = StartupScreen::Choice;
+        self.error = None;
+    }
+
     /// Creates the project; on success opens the editor.
-    fn create_project(
+    pub fn create_project(
         &mut self,
         name: &str,
         width: f64,
@@ -77,7 +128,7 @@ impl StartupView {
                 let mut engine = Engine::new(Project::new(name, room));
                 engine.set_view(View::Perspective);
                 engine.set_collision_mode(CollisionMode::Basic);
-                self.editor = Some(cx.new(|_| RootView::new(engine)));
+                self.open_editor(engine, cx);
                 self.error = None;
             }
             Err(error) => {
@@ -87,19 +138,35 @@ impl StartupView {
     }
 
     /// Loads a project file into the editor. The undo history starts empty.
-    fn open_project(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+    pub fn open_project(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         match storage::load(path) {
             Ok((project, view, mode)) => {
                 let mut engine = Engine::new(project);
                 engine.set_view(view);
                 engine.set_collision_mode(mode);
-                self.editor = Some(cx.new(|_| RootView::new(engine)));
+                self.open_editor(engine, cx);
                 self.error = None;
             }
             Err(error) => {
                 self.error = Some(format!("Не удалось открыть проект: {error:?}"));
             }
         }
+    }
+
+    /// Installs the editor and listens for shell requests (File > New).
+    fn open_editor(&mut self, engine: Engine, cx: &mut Context<Self>) {
+        let editor = cx.new(|_| RootView::new(engine));
+        self.editor_subscription = Some(cx.subscribe(
+            &editor,
+            |this, _editor, request: &ShellRequest, cx| {
+                match request {
+                    ShellRequest::NewProject => this.show_create(),
+                }
+                this.editor = None;
+                cx.notify();
+            },
+        ));
+        self.editor = Some(editor);
     }
 }
 
@@ -123,12 +190,10 @@ impl gpui::Render for StartupView {
 }
 
 impl StartupView {
-    /// The startup form: continue the last project, create a new one, or
-    /// open a recent one.
+    /// The startup screen: the create/open choice, the new-project form, or
+    /// the saved-project list.
     fn render_startup(&mut self, cx: &mut Context<Self>) -> Div {
-        let recent = storage::list_recent(10);
         let t = Tokens::get();
-
         let mut column = div()
             .size_full()
             .flex()
@@ -145,7 +210,38 @@ impl StartupView {
             column = column.child(div().text_color(rgb(t.warning)).child(error.clone()));
         }
 
-        // Continue the last project.
+        column = match self.screen {
+            StartupScreen::Choice => column.child(self.choice(cx)),
+            StartupScreen::Create => column.child(self.create_form(cx)),
+            StartupScreen::Open => column.child(self.open_list(cx)),
+        };
+        div().size_full().child(column)
+    }
+
+    /// The two top-level choices: create a new project or open a saved one.
+    fn choice(&self, cx: &mut Context<Self>) -> Div {
+        let recent = storage::list_recent(1);
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(form_button(
+                "startup-create",
+                "Создать новый проект",
+                cx.listener(|this, _e: &ClickEvent, _w, cx| {
+                    this.show_create();
+                    cx.notify();
+                }),
+            ))
+            .child(form_button(
+                "startup-open",
+                "Открыть проект",
+                cx.listener(|this, _e: &ClickEvent, _w, cx| {
+                    this.show_open();
+                    cx.notify();
+                }),
+            ));
         if let Some(last) = recent.first() {
             let path = last.path.clone();
             column = column.child(form_button(
@@ -153,61 +249,94 @@ impl StartupView {
                 "Продолжить последний проект",
                 cx.listener(move |this, _e: &ClickEvent, _w, cx| {
                     this.open_project(&path, cx);
+                    cx.notify();
                 }),
             ));
         }
+        column
+    }
 
-        // New project: dimension steppers and a create button. The name is
-        // generated — the MVP has no text input.
+    /// The new-project form: dimension steppers and a create button.
+    fn create_form(&mut self, cx: &mut Context<Self>) -> Div {
         let pending = self.pending;
         let name = format!("Проект {}", chrono_slug());
         let width = pending.width;
         let depth = pending.depth;
         let height = pending.height;
-        let mut form = div()
+        div()
             .flex()
             .flex_col()
             .gap_2()
             .items_center()
-            .child("Новый проект");
-        form = form.child(dimension_steppers("Ширина", 0, pending.width, cx));
-        form = form.child(dimension_steppers("Глубина", 1, pending.depth, cx));
-        form = form.child(dimension_steppers("Высота", 2, pending.height, cx));
-        form = form.child(form_button(
-            "new-project",
-            "Создать",
-            cx.listener(move |this, _e: &ClickEvent, _w, cx| {
-                this.create_project(&name, width, depth, height, cx);
-            }),
-        ));
-        column = column.child(form);
+            .child("Новый проект")
+            .child(dimension_steppers("Ширина", 0, pending.width, cx))
+            .child(dimension_steppers("Глубина", 1, pending.depth, cx))
+            .child(dimension_steppers("Высота", 2, pending.height, cx))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(form_button(
+                        "create-back",
+                        "Назад",
+                        cx.listener(|this, _e: &ClickEvent, _w, cx| {
+                            this.show_choice();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(form_button(
+                        "new-project",
+                        "Создать",
+                        cx.listener(move |this, _e: &ClickEvent, _w, cx| {
+                            this.create_project(&name, width, depth, height, cx);
+                            cx.notify();
+                        }),
+                    )),
+            )
+    }
 
-        // Recent projects.
-        if !recent.is_empty() {
-            let mut list = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .items_center()
-                .child("Недавние проекты");
-            for recent_project in &recent {
-                let path = recent_project.path.clone();
-                list = list.child(form_button(
-                    format!("recent-{}", recent_project.path.display()),
-                    &recent_name(recent_project),
-                    cx.listener(move |this, _e: &ClickEvent, _w, cx| {
-                        this.open_project(&path, cx);
-                    }),
-                ));
-            }
-            column = column.child(list);
+    /// The saved-project list.
+    fn open_list(&self, cx: &mut Context<Self>) -> Div {
+        let t = Tokens::get();
+        let projects = storage::list_projects();
+        let mut list = div().flex().flex_col().gap_1().items_center();
+        if projects.is_empty() {
+            list = list.child(
+                div()
+                    .text_color(rgb(t.ink_muted))
+                    .child("Сохранённых проектов пока нет"),
+            );
         }
-
-        div().size_full().child(column)
+        for (index, project) in projects.iter().enumerate() {
+            let path = project.path.clone();
+            list = list.child(form_button(
+                format!("open-project-{index}"),
+                &recent_name(project),
+                cx.listener(move |this, _e: &ClickEvent, _w, cx| {
+                    this.open_project(&path, cx);
+                    cx.notify();
+                }),
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .items_center()
+            .child("Открыть проект")
+            .child(list)
+            .child(form_button(
+                "open-back",
+                "Назад",
+                cx.listener(|this, _e: &ClickEvent, _w, cx| {
+                    this.show_choice();
+                    cx.notify();
+                }),
+            ))
     }
 }
 
-/// The display name of a recent project, falling back to the file stem.
+/// The display name of a saved project, falling back to the file stem.
 fn recent_name(recent: &RecentProject) -> String {
     if recent.name.is_empty() {
         recent
@@ -227,8 +356,11 @@ fn form_button(
     on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let t = Tokens::get();
+    let id = id.into();
+    let selector = id.clone();
     div()
-        .id(id.into())
+        .id(id)
+        .debug_selector(move || selector.clone())
         .px_4()
         .py_2()
         .min_w_64()
@@ -269,8 +401,10 @@ fn step_button(
     cx: &Context<StartupView>,
 ) -> Stateful<Div> {
     let t = Tokens::get();
+    let selector = format!("step-{id}");
     div()
         .id(id)
+        .debug_selector(move || selector.clone())
         .px_2()
         .py_0p5()
         .bg(rgb(t.field))

@@ -24,6 +24,23 @@ impl Toolbar {
             .gap_1()
             .text_color(rgb(Tokens::get().ink));
 
+        // The top menubar's File menu: one dropdown with the project-file
+        // commands.
+        row = row.child(button(
+            "File",
+            state.file_menu_open,
+            cx.listener(|this, _event, _window, cx| {
+                this.toggle_file_menu();
+                cx.notify();
+            }),
+        ));
+        row = row.child(
+            div()
+                .px_1()
+                .text_color(rgb(Tokens::get().ink_muted))
+                .child("|"),
+        );
+
         // Tabs. Dev holds scene settings that are not part of the normal
         // editing workflow.
         for (label, tab) in [("Main", ToolbarTab::Main), ("Dev", ToolbarTab::Dev)] {
@@ -141,8 +158,15 @@ impl Toolbar {
             crate::app::status_line::mode_label(state.engine.collision_mode())
         )));
 
-        // Save: wired by the save/recovery task.
-        row = row.child(disabled_button("Save"));
+        // Save: writes to the project's current file.
+        row = row.child(button(
+            "Save",
+            false,
+            cx.listener(|this, _event, _window, cx| {
+                let _ = this.save();
+                cx.notify();
+            }),
+        ));
 
         // Fullscreen: hides the surrounding interface; Escape restores it.
         row = row.child(button(
@@ -184,7 +208,7 @@ fn movement_labels(state: &AppState) -> [(MoveDirection, &'static str); 6] {
 /// A toolbar button: a clickable styled div (this GPUI snapshot has no
 /// dedicated button element). `active` highlights the toggled state.
 fn button(
-    label: &str,
+    label: &'static str,
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
@@ -196,6 +220,7 @@ fn button(
     };
     div()
         .id(label.to_string())
+        .debug_selector(move || format!("toolbar-{label}"))
         .px_2()
         .py_0p5()
         .bg(bg)

@@ -150,36 +150,17 @@ fn the_dockers_paint_over_the_scene_area() {
 }
 
 /// A click on the Toolbar still reaches its buttons, even though the Docker
-/// blocks the pointer from the scene behind it. The two leftmost buttons are
-/// the Main and Dev tabs.
+/// blocks the pointer from the scene behind it. The File menu button sits
+/// left of the Main and Dev tabs.
 #[gpui::test]
 fn a_click_on_the_toolbar_reaches_the_dev_tab() {
     let mut cx = TestAppContext::single();
     let (view, cx) = cx.add_window_view(|_w, _cx| RootView::new(engine()));
-    let scale = cx.update(|window, _app| window.scale_factor());
-    let window = cx.update(|window, _app| window.viewport_size());
-    let quads = cx.update(|window, _app| window.painted_quads());
-    let full_width = window.width.as_f32() * scale;
-    let mut buttons: Vec<_> = quads
-        .iter()
-        .filter(|quad| {
-            quad.bounds.origin.y.as_f32() < 100.0
-                && (quad.bounds.size.width.as_f32() - full_width).abs() > 0.5
-                && quad.bounds.size.width.as_f32() < full_width / 2.0
-        })
-        .collect();
-    buttons.sort_by(|a, b| {
-        a.bounds
-            .origin
-            .x
-            .as_f32()
-            .total_cmp(&b.bounds.origin.x.as_f32())
-    });
-    let dev = buttons
-        .get(1)
-        .expect("the Toolbar paints the Main and Dev tabs");
-    let centre = dev.bounds.center();
-    let at = point(px(centre.x.as_f32() / scale), px(centre.y.as_f32() / scale));
+    let dev = cx
+        .debug_bounds("toolbar-Dev")
+        .expect("the Toolbar paints the Dev tab");
+    let centre = dev.center();
+    let at = point(px(centre.x.as_f32()), px(centre.y.as_f32()));
 
     assert_eq!(
         view.update(cx, |v, _cx| v.state.toolbar_tab),
@@ -972,4 +953,117 @@ fn the_align_docker_appears_only_for_a_multi_selection() {
         "the align Docker must disappear for a single selection"
     );
     assert_ne!(a, b);
+}
+
+/// Click the element with `selector`, converting its debug bounds to window
+/// coordinates.
+fn click_selector(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} must be painted"));
+    let centre = bounds.center();
+    cx.simulate_click(
+        point(px(centre.x.as_f32()), px(centre.y.as_f32())),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+}
+
+/// The top menubar's File menu opens its dropdown, and Save As takes a typed
+/// name. Escape closes each layer.
+#[gpui::test]
+fn the_file_menu_opens_and_save_as_takes_a_name() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_w, _cx| RootView::new(engine()));
+    cx.run_until_parked();
+
+    click_selector(cx, "toolbar-File");
+    assert!(
+        view.update(cx, |v, _cx| v.state.file_menu_open),
+        "the File button must open the dropdown"
+    );
+    for item in ["file-new", "file-open", "file-save", "file-save-as"] {
+        assert!(
+            cx.debug_bounds(item).is_some(),
+            "the dropdown must show {item}"
+        );
+    }
+
+    click_selector(cx, "file-save-as");
+    assert!(
+        view.update(cx, |v, _cx| v.state.save_as.is_some()),
+        "Save As must open its dialog"
+    );
+    assert!(
+        view.update(cx, |v, _cx| !v.state.file_menu_open),
+        "choosing an item must close the dropdown"
+    );
+
+    // The prefilled name is replaced by the first typed character.
+    cx.simulate_input("Kitchen");
+    let name = view.update(cx, |v, _cx| {
+        v.state
+            .save_as
+            .as_ref()
+            .expect("the dialog is open")
+            .name
+            .clone()
+    });
+    assert_eq!(name, "Kitchen", "typing must replace the prefilled name");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |v, _cx| v.state.save_as.is_none()),
+        "Escape must close the Save As dialog"
+    );
+
+    // Open is also reachable from the menu and closes on Escape.
+    click_selector(cx, "toolbar-File");
+    click_selector(cx, "file-open");
+    assert!(
+        view.update(cx, |v, _cx| v.state.open_dialog),
+        "Open must show the project list"
+    );
+    assert!(
+        cx.debug_bounds("open-cancel").is_some(),
+        "the Open dialog must offer Cancel"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |v, _cx| !v.state.open_dialog),
+        "Escape must close the Open dialog"
+    );
+
+    // The keyboard shortcuts open the same UI.
+    cx.simulate_keystrokes("cmd-o");
+    assert!(
+        view.update(cx, |v, _cx| v.state.open_dialog),
+        "Cmd+O must open the Open dialog"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("cmd-shift-s");
+    assert!(
+        view.update(cx, |v, _cx| v.state.save_as.is_some()),
+        "Shift+Cmd+S must open Save As"
+    );
+    cx.simulate_keystrokes("escape");
+
+    // Open the dropdown again and dismiss it by clicking outside.
+    click_selector(cx, "toolbar-File");
+    assert!(view.update(cx, |v, _cx| v.state.file_menu_open));
+    let window = cx.update(|window, _app| window.viewport_size());
+    cx.simulate_click(
+        point(
+            px(window.width.as_f32() - 6.0),
+            px(window.height.as_f32() - 6.0),
+        ),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |v, _cx| !v.state.file_menu_open),
+        "a click outside must close the dropdown"
+    );
 }

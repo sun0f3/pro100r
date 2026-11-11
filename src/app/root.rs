@@ -1,8 +1,9 @@
 use crate::app::docker;
+use crate::app::files;
 use crate::app::status_line::{status_text, StatusLine};
 use crate::app::toolbar::Toolbar;
 use crate::app::viewport::{Gesture, Viewport};
-use crate::app::{AppState, PanelSettingsState, ToolbarTab};
+use crate::app::{AppState, PanelSettingsState, SaveAsState, ShellRequest, ToolbarTab};
 use crate::document::{Axis, CollisionMode, Orientation, Panel, Project, Room};
 use crate::engine::collision::EngineConflictReport;
 use crate::engine::movement::{
@@ -10,14 +11,16 @@ use crate::engine::movement::{
 };
 use crate::engine::{EditKind, Engine};
 use crate::geometry::Vec3;
+use crate::io::storage;
 use crate::scene::camera::{ease_in_out, Camera, ViewInsets, VIEWPORT};
 use crate::scene::pick::{nearest_face, ActiveSurface};
 use crate::theme::Tokens;
 use gpui::{
-    div, prelude::*, px, rgb, Bounds, ClickEvent, Context, Div, Pixels, Render, Stateful,
-    StatefulInteractiveElement, Styled, Window,
+    div, prelude::*, px, rgb, Bounds, ClickEvent, Context, Div, EventEmitter, Pixels, Render,
+    Stateful, StatefulInteractiveElement, Styled, Window,
 };
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -124,7 +127,12 @@ pub struct RootView {
     view_anim: Option<ViewAnim>,
     /// The keyboard focus handle, created once on the first render.
     focus_handle: Option<gpui::FocusHandle>,
+    /// The file the project was opened from or last saved to. `None` until
+    /// the project is first saved: Save then writes to its default path.
+    path: Option<PathBuf>,
 }
+
+impl EventEmitter<ShellRequest> for RootView {}
 
 /// A camera transition: `from` → `to` over `duration`, eased.
 #[derive(Clone, Copy)]
@@ -161,6 +169,9 @@ impl RootView {
                 shift_held: false,
                 toolbar_tab: ToolbarTab::Main,
                 show_shadows: false,
+                file_menu_open: false,
+                save_as: None,
+                open_dialog: false,
             },
             interaction: Gesture::None,
             canvas_bounds: Rc::new(Cell::new(None)),
@@ -169,7 +180,13 @@ impl RootView {
             focused: false,
             view_anim: None,
             focus_handle: None,
+            path: None,
         }
+    }
+
+    /// The file the project was opened from or last saved to.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Recomputes the engine's conflict report.
@@ -408,11 +425,171 @@ impl RootView {
         }
     }
 
-    /// Saves the project. The storage wiring lands with the recovery task;
-    /// until then it reports the status line.
+    /// Saves the project to the file it was opened from or last saved to.
+    /// A project that has never been saved gets its default path, derived
+    /// from its name. Failures are reported in the status line and returned;
+    /// the application keeps running.
     pub fn save(&mut self) -> Result<(), String> {
-        self.state.status_message = Some("Saving is not wired yet".to_string());
-        Ok(())
+        self.state.file_menu_open = false;
+        let project = self.state.engine.project();
+        let view = self.state.engine.view();
+        let mode = self.state.engine.collision_mode();
+        let result = match &self.path {
+            Some(path) => storage::save_to(path, project, view, mode).map(|()| path.clone()),
+            None => storage::save(project, view, mode),
+        };
+        match result {
+            Ok(path) => {
+                self.path = Some(path);
+                self.state.status_message =
+                    Some(format!("Проект сохранён: {}", self.display_path()));
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("Не удалось сохранить проект: {error}");
+                self.state.status_message = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Saves the project under a new name, which becomes the project's name.
+    /// A blank name is rejected without touching the document.
+    pub fn save_as(&mut self, name: &str) -> Result<(), String> {
+        self.state.file_menu_open = false;
+        let name = name.trim();
+        if name.is_empty() {
+            let message = "Имя проекта не может быть пустым".to_string();
+            self.state.status_message = Some(message.clone());
+            return Err(message);
+        }
+        let mut project = self.state.engine.project().clone();
+        project.name = name.to_string();
+        let path = storage::project_path(name);
+        match storage::save_to(
+            &path,
+            &project,
+            self.state.engine.view(),
+            self.state.engine.collision_mode(),
+        ) {
+            Ok(()) => {
+                self.state.engine.set_project_name(name);
+                self.path = Some(path);
+                self.state.status_message = Some(format!("Проект сохранён как «{name}»"));
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("Не удалось сохранить проект: {error}");
+                self.state.status_message = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Loads `path` in place. The undo history starts empty; the camera is
+    /// refitted on the next frame.
+    pub fn open_path(&mut self, path: &Path) -> Result<(), String> {
+        match storage::load(path) {
+            Ok((project, view, mode)) => {
+                let name = project.name.clone();
+                let mut engine = Engine::new(project);
+                engine.set_view(view);
+                engine.set_collision_mode(mode);
+                self.adopt_engine(engine);
+                self.path = Some(path.to_path_buf());
+                self.state.status_message = Some(format!("Открыт проект: {name}"));
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("Не удалось открыть проект: {error:?}");
+                self.state.status_message = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Replaces the document, resetting every piece of view state that
+    /// belonged to the previous project.
+    fn adopt_engine(&mut self, engine: Engine) {
+        let view = engine.view();
+        let room = engine.project().room;
+        self.state.engine = engine;
+        self.state.camera = Camera::for_view(view, &room, VIEWPORT);
+        self.state.selected = None;
+        self.state.multi_selected.clear();
+        self.state.settings = None;
+        self.state.save_as = None;
+        self.state.open_dialog = false;
+        self.state.file_menu_open = false;
+        self.state.arming_add_panel = false;
+        self.interaction = Gesture::None;
+        self.hover = None;
+        self.view_anim = None;
+        self.fitted = false;
+        self.refresh_conflicts();
+    }
+
+    /// The saved file's name, for the status line.
+    fn display_path(&self) -> String {
+        match &self.path {
+            Some(path) => path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string()),
+            None => self.state.engine.project().name.clone(),
+        }
+    }
+
+    /// Opens the Save As dialog with the current name prefilled.
+    pub fn begin_save_as(&mut self) {
+        self.state.file_menu_open = false;
+        self.state.open_dialog = false;
+        self.state.save_as = Some(SaveAsState {
+            name: self.state.engine.project().name.clone(),
+            replace_on_type: true,
+        });
+    }
+
+    /// Applies the Save As dialog. A failure keeps the dialog open so the
+    /// name can be corrected.
+    pub fn confirm_save_as(&mut self) -> Result<(), String> {
+        let Some(name) = self.state.save_as.as_ref().map(|state| state.name.clone()) else {
+            return Ok(());
+        };
+        let result = self.save_as(&name);
+        if result.is_ok() {
+            self.state.save_as = None;
+        }
+        result
+    }
+
+    pub fn cancel_save_as(&mut self) {
+        self.state.save_as = None;
+    }
+
+    /// Opens the Open-project dialog.
+    pub fn begin_open(&mut self) {
+        self.state.file_menu_open = false;
+        self.state.save_as = None;
+        self.state.open_dialog = true;
+    }
+
+    pub fn cancel_open(&mut self) {
+        self.state.open_dialog = false;
+    }
+
+    /// Asks the shell to show the startup screen's new-project form.
+    pub fn request_new(&mut self, cx: &mut Context<Self>) {
+        self.state.file_menu_open = false;
+        cx.emit(ShellRequest::NewProject);
+    }
+
+    pub fn toggle_file_menu(&mut self) {
+        self.state.file_menu_open = !self.state.file_menu_open;
+    }
+
+    pub fn close_file_menu(&mut self) {
+        self.state.file_menu_open = false;
     }
 
     /// The keyboard map, applied to every key down/up on the root view.
@@ -436,14 +613,37 @@ impl RootView {
             }
             return;
         }
+        // The file dialogs own the keyboard while they are open.
+        if self.state.save_as.is_some() {
+            self.handle_save_as_key(keystroke);
+            cx.notify();
+            return;
+        }
+        if self.state.open_dialog {
+            if key == "escape" {
+                self.cancel_open();
+            }
+            cx.notify();
+            return;
+        }
+        // An open dropdown closes on Escape before the scene's Escape
+        // handling sees the key.
+        if self.state.file_menu_open && key == "escape" {
+            self.close_file_menu();
+            cx.notify();
+            return;
+        }
         // Guarded (modified) arms come first: a plain "s" arm would swallow
         // cmd+s otherwise.
         match key {
             "z" if modifiers.platform && modifiers.shift => self.redo(),
             "z" if modifiers.platform => self.undo(),
+            "s" if modifiers.platform && modifiers.shift => self.begin_save_as(),
             "s" if modifiers.platform => {
                 let _ = self.save();
             }
+            "n" if modifiers.platform => self.request_new(cx),
+            "o" if modifiers.platform => self.begin_open(),
             "w" => self.move_selected_by(KeyboardMove::Up),
             "s" => self.move_selected_by(KeyboardMove::Down),
             "a" => self.move_selected_by(KeyboardMove::Left),
@@ -537,6 +737,51 @@ impl RootView {
         true
     }
 
+    /// Handles a key while the Save As dialog is open: characters build the
+    /// name, Enter confirms, Escape cancels.
+    fn handle_save_as_key(&mut self, keystroke: &gpui::Keystroke) {
+        let key = keystroke.key.as_str();
+        match key {
+            "escape" => self.cancel_save_as(),
+            "enter" => {
+                let _ = self.confirm_save_as();
+            }
+            "backspace" | "delete" => {
+                if let Some(save_as) = self.state.save_as.as_mut() {
+                    save_as.replace_on_type = false;
+                    save_as.name.pop();
+                }
+            }
+            "space" => {
+                if let Some(save_as) = self.state.save_as.as_mut() {
+                    if save_as.replace_on_type {
+                        save_as.name.clear();
+                        save_as.replace_on_type = false;
+                    }
+                    save_as.name.push(' ');
+                }
+            }
+            _ => {
+                if !keystroke.modifiers.control
+                    && !keystroke.modifiers.platform
+                    && !keystroke.modifiers.alt
+                {
+                    if let Some(text) = &keystroke.key_char {
+                        for ch in text.chars() {
+                            if let Some(save_as) = self.state.save_as.as_mut() {
+                                if save_as.replace_on_type {
+                                    save_as.name.clear();
+                                    save_as.replace_on_type = false;
+                                }
+                                save_as.name.push(ch);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Switches the Toolbar tab.
     pub fn set_toolbar_tab(&mut self, tab: ToolbarTab) {
         self.state.toolbar_tab = tab;
@@ -551,6 +796,9 @@ impl RootView {
     /// restores it.
     pub fn toggle_fullscreen(&mut self) {
         self.state.fullscreen = !self.state.fullscreen;
+        // The menubar is hidden in fullscreen, so its dropdown cannot stay
+        // open over the scene.
+        self.state.file_menu_open = false;
     }
 
     /// The insets the Dockers take from the Viewport. Zero in fullscreen,
@@ -871,6 +1119,12 @@ impl Render for RootView {
         if self.state.settings.is_some() {
             // The settings modal overlays the scene.
             shell.child(crate::app::settings::modal(self, cx))
+        } else if self.state.save_as.is_some() {
+            shell.child(files::save_as_modal(&self.state, cx))
+        } else if self.state.open_dialog {
+            shell.child(files::open_modal(cx))
+        } else if self.state.file_menu_open && !self.state.fullscreen {
+            shell.child(files::menu(cx))
         } else {
             shell
         }

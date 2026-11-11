@@ -55,17 +55,32 @@ pub fn project_path(name: &str) -> PathBuf {
     project_dir().join(format!("{sanitized}.json"))
 }
 
+/// Saves the document triple to an explicit path, creating the parent
+/// directory when it does not exist yet. The file is plain JSON with the
+/// schema version from [`ProjectFile`].
+pub fn save_to(
+    path: &Path,
+    project: &Project,
+    view: View,
+    mode: CollisionMode,
+) -> Result<(), SaveError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| SaveError::Io(e.to_string()))?;
+        }
+    }
+    let file = ProjectFile::from_project(project, view, mode);
+    let json =
+        serde_json::to_string_pretty(&file).map_err(|e| SaveError::Serialize(e.to_string()))?;
+    std::fs::write(path, json).map_err(|e| SaveError::Io(e.to_string()))
+}
+
 /// Saves the project under its own name. Saving twice under the same name
 /// overwrites the same file — one file per project name is the intended
 /// behaviour (a full project manager is out of scope).
 pub fn save(project: &Project, view: View, mode: CollisionMode) -> Result<PathBuf, SaveError> {
-    let dir = project_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| SaveError::Io(e.to_string()))?;
     let path = project_path(&project.name);
-    let file = ProjectFile::from_project(project, view, mode);
-    let json =
-        serde_json::to_string_pretty(&file).map_err(|e| SaveError::Serialize(e.to_string()))?;
-    std::fs::write(&path, json).map_err(|e| SaveError::Io(e.to_string()))?;
+    save_to(&path, project, view, mode)?;
     Ok(path)
 }
 
@@ -79,10 +94,11 @@ pub fn load(path: &Path) -> Result<(Project, View, CollisionMode), crate::io::sc
     file.into_project()
 }
 
-/// Recently modified project files, newest first, up to `limit`.
-pub fn list_recent(limit: usize) -> Vec<RecentProject> {
-    let dir = project_dir();
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+/// Every project file in `dir`, newest first. Files that are not project
+/// JSON are skipped rather than reported: the directory is shared with
+/// whatever else the user keeps there.
+pub fn list_projects_in(dir: &Path) -> Vec<RecentProject> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut recent: Vec<RecentProject> = entries
@@ -101,6 +117,17 @@ pub fn list_recent(limit: usize) -> Vec<RecentProject> {
         })
         .collect();
     recent.sort_by_key(|recent| std::cmp::Reverse(recent.modified));
+    recent
+}
+
+/// Every project file in the app's data directory, newest first.
+pub fn list_projects() -> Vec<RecentProject> {
+    list_projects_in(&project_dir())
+}
+
+/// Recently modified project files, newest first, up to `limit`.
+pub fn list_recent(limit: usize) -> Vec<RecentProject> {
+    let mut recent = list_projects();
     recent.truncate(limit);
     recent
 }

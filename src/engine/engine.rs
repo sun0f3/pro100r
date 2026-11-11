@@ -26,6 +26,12 @@ impl Engine {
         &self.project
     }
 
+    /// Renames the project. Session metadata, not an undoable panel edit, so
+    /// it stays out of the history.
+    pub fn set_project_name(&mut self, name: impl Into<String>) {
+        self.project.name = name.into();
+    }
+
     pub fn panels(&self) -> &[Panel] {
         &self.project.panels
     }

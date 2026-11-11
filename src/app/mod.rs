@@ -1,4 +1,5 @@
 pub mod docker;
+pub mod files;
 pub mod root;
 pub mod settings;
 pub mod startup;
@@ -16,6 +17,25 @@ pub enum ToolbarTab {
     #[default]
     Main,
     Dev,
+}
+
+/// The Save As dialog's working state. The project is renamed only when the
+/// user confirms a non-empty name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SaveAsState {
+    /// The name being typed, prefilled with the current project name.
+    pub name: String,
+    /// True until the first typed character: typing replaces the prefilled
+    /// name instead of appending to it.
+    pub replace_on_type: bool,
+}
+
+/// A request from the editor to the shell that owns it, for actions that
+/// replace the editor rather than mutate it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellRequest {
+    /// Show the startup screen's new-project form.
+    NewProject,
 }
 
 use crate::engine::collision::EngineConflictReport;
@@ -50,6 +70,12 @@ pub struct AppState {
     /// Scene setting: draw the selected panel's shadow on the visible room
     /// surfaces. Presentation state only — not persisted, not undoable.
     pub show_shadows: bool,
+    /// True while the File menu's dropdown is open.
+    pub file_menu_open: bool,
+    /// The Save As dialog's working state. `Some` means the dialog is open.
+    pub save_as: Option<SaveAsState>,
+    /// True while the Open dialog lists the saved projects.
+    pub open_dialog: bool,
 }
 
 impl AppState {
