@@ -5,8 +5,9 @@ use pro100r::document::{Project, View};
 use pro100r::engine::collision::EngineConflictReport;
 use pro100r::geometry::{Aabb, Vec3};
 use pro100r::io::storage;
-use pro100r::scene::camera::{Camera, VIEWPORT};
+use pro100r::scene::camera::{Camera, Projection, VIEWPORT};
 use pro100r::scene::describe::{SceneDescription, SceneOptions, ScenePrimitive};
+use pro100r::scene::pick::ray_aabb;
 
 /// A quad's corners as order-independent bit patterns.
 type QuadKey = [[u64; 3]; 4];
@@ -158,4 +159,306 @@ fn overlays_stay_inside_their_panel_group() {
         "selection, hover, and conflict styling must not split a panel group \
          or change the paint order; got {runs:?}"
     );
+}
+
+/// Screen sample grid: 24 × 18 cell centres.
+const GRID: (usize, usize) = (24, 18);
+/// Two panel hits within this fraction of the room diagonal are a shared face.
+const DEPTH_TOLERANCE_FRACTION: f64 = 1e-6;
+/// A projected quad of (almost) zero area covers nothing.
+const DEGENERATE_AREA: f64 = 1e-6; // px²
+/// Faces flatter than this are edge-on and are not point-sampled.
+const FACE_MIN_AREA: f64 = 1.0; // px²
+const NUDGE_PIXELS: f64 = 0.3;
+
+fn grid_points() -> Vec<(f64, f64)> {
+    let mut points = Vec::with_capacity(GRID.0 * GRID.1);
+    for row in 0..GRID.1 {
+        for column in 0..GRID.0 {
+            points.push((
+                (column as f64 + 0.5) * VIEWPORT.0 / GRID.0 as f64,
+                (row as f64 + 0.5) * VIEWPORT.1 / GRID.1 as f64,
+            ));
+        }
+    }
+    points
+}
+
+/// The quad's polygon after near-plane clipping and projection; `None` when
+/// it clips away or a vertex is behind a perspective camera.
+fn projected_polygon(camera: &Camera, corners: &[Vec3]) -> Option<Vec<(f64, f64)>> {
+    let clipped = camera.clip_polygon_near(corners);
+    if clipped.len() < 3 {
+        return None;
+    }
+    clipped
+        .iter()
+        .map(|corner| camera.project(*corner, VIEWPORT))
+        .collect()
+}
+
+fn polygon_area2(polygon: &[(f64, f64)]) -> f64 {
+    let mut twice = 0.0;
+    for (index, &(ax, ay)) in polygon.iter().enumerate() {
+        let (bx, by) = polygon[(index + 1) % polygon.len()];
+        twice += ax * by - bx * ay;
+    }
+    twice
+}
+
+/// Sign-agnostic point-in-convex-polygon test; the winding depends on the
+/// face orientation, so accept either.
+fn point_in_convex_polygon(point: (f64, f64), polygon: &[(f64, f64)]) -> bool {
+    let mut positive = false;
+    let mut negative = false;
+    for (index, &(ax, ay)) in polygon.iter().enumerate() {
+        let (bx, by) = polygon[(index + 1) % polygon.len()];
+        let cross = (bx - ax) * (point.1 - ay) - (by - ay) * (point.0 - ax);
+        if cross > 1e-9 {
+            positive = true;
+        }
+        if cross < -1e-9 {
+            negative = true;
+        }
+    }
+    !(positive && negative)
+}
+
+/// The panel whose face quad paints last over `point`, with its primitive
+/// index. Only quads whose corners match one of a panel's six AABB faces
+/// count; room surfaces, shadows, and conflict volumes do not.
+fn painted_panel(
+    scene: &SceneDescription,
+    owners: &QuadOwners,
+    camera: &Camera,
+    point: (f64, f64),
+) -> Option<(usize, usize)> {
+    let mut last = None;
+    for (primitive_index, primitive) in scene.primitives.iter().enumerate() {
+        let ScenePrimitive::Quad { corners, .. } = primitive else {
+            continue;
+        };
+        let Some(&panel) = owners.get(&quad_key(corners)) else {
+            continue;
+        };
+        let Some(polygon) = projected_polygon(camera, corners) else {
+            continue;
+        };
+        if polygon_area2(&polygon).abs() < DEGENERATE_AREA {
+            continue;
+        }
+        if point_in_convex_polygon(point, &polygon) {
+            last = Some((panel, primitive_index));
+        }
+    }
+    last
+}
+
+/// Panels whose entry distance ties the nearest hit within the shared-face
+/// tolerance. `None` when the ray misses every panel.
+fn nearest_panels(project: &Project, camera: &Camera, point: (f64, f64)) -> Option<Vec<usize>> {
+    let (origin, direction) = camera.unproject(point, VIEWPORT)?;
+    let hits: Vec<(f64, usize)> = project
+        .panels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, panel)| ray_aabb(origin, direction, &panel.aabb()).map(|t| (t, index)))
+        .collect();
+    let nearest = hits.iter().map(|(t, _)| *t).fold(f64::INFINITY, f64::min);
+    if !nearest.is_finite() {
+        return None;
+    }
+    let tolerance = DEPTH_TOLERANCE_FRACTION * project.room.bounds().size().length();
+    Some(
+        hits.into_iter()
+            .filter(|(t, _)| *t <= nearest + tolerance)
+            .map(|(_, index)| index)
+            .collect(),
+    )
+}
+
+fn check_pixel(
+    project: &Project,
+    scene: &SceneDescription,
+    owners: &QuadOwners,
+    camera: &Camera,
+    point: (f64, f64),
+) -> Result<(), String> {
+    let Some(candidates) = nearest_panels(project, camera, point) else {
+        return Ok(()); // the ray hits no panel: nothing to judge
+    };
+    let angles = camera.view_angles();
+    let context = format!(
+        "yaw {:.1}°, pitch {:.1}°, {:?}, pixel ({:.2}, {:.2})",
+        angles.yaw_deg, angles.pitch_deg, camera.projection, point.0, point.1
+    );
+    match painted_panel(scene, owners, camera, point) {
+        None => Err(format!(
+            "{context}: the ray hits panel(s) {candidates:?} but no panel face is painted"
+        )),
+        Some((painted, _)) if candidates.contains(&painted) => Ok(()),
+        Some((painted, primitive)) => Err(format!(
+            "{context}: the nearest panel is {candidates:?} but panel {painted} \
+             painted last (primitive {primitive})"
+        )),
+    }
+}
+
+/// Grid plus targeted face samples, checked against the oracle.
+fn check_all(
+    project: &Project,
+    scene: &SceneDescription,
+    owners: &QuadOwners,
+    camera: &Camera,
+) -> Result<(), String> {
+    for point in grid_points() {
+        check_pixel(project, scene, owners, camera, point)?;
+    }
+    for point in targeted_points(project, camera) {
+        check_pixel(project, scene, owners, camera, point)?;
+    }
+    Ok(())
+}
+
+/// Projected face centroid, corners, and edge midpoints, nudged inside the
+/// face. The `qqq` artifact is a 1–2 px strip that a grid can miss; a face
+/// centroid cannot.
+fn targeted_points(project: &Project, camera: &Camera) -> Vec<(f64, f64)> {
+    let mut points = Vec::new();
+    for panel in &project.panels {
+        for face in faces(&panel.aabb()) {
+            let Some(polygon) = projected_polygon(camera, &face) else {
+                continue;
+            };
+            if polygon_area2(&polygon).abs() < FACE_MIN_AREA {
+                continue; // edge-on: no interior to sample
+            }
+            let centroid = centroid_of(&polygon);
+            let mut candidates = vec![centroid];
+            for (index, &corner) in polygon.iter().enumerate() {
+                candidates.push(corner);
+                candidates.push(midpoint(corner, polygon[(index + 1) % polygon.len()]));
+            }
+            for candidate in candidates {
+                let point = nudge_toward(candidate, centroid, NUDGE_PIXELS);
+                if (0.0..VIEWPORT.0).contains(&point.0) && (0.0..VIEWPORT.1).contains(&point.1) {
+                    points.push(point);
+                }
+            }
+        }
+    }
+    points
+}
+
+fn centroid_of(polygon: &[(f64, f64)]) -> (f64, f64) {
+    let count = polygon.len() as f64;
+    let (x, y) = polygon
+        .iter()
+        .fold((0.0, 0.0), |(x, y), point| (x + point.0, y + point.1));
+    (x / count, y / count)
+}
+
+fn midpoint(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5)
+}
+
+fn nudge_toward(from: (f64, f64), to: (f64, f64), pixels: f64) -> (f64, f64) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let length = (dx * dx + dy * dy).sqrt();
+    if length <= pixels {
+        return to;
+    }
+    (from.0 + dx / length * pixels, from.1 + dy / length * pixels)
+}
+
+#[test]
+fn the_camera_sweep_paints_the_nearest_panel_last() {
+    let project = qqq_project();
+    let owners = quad_owners(&project);
+    let conflicts = EngineConflictReport::default();
+    let base = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        for step in 0..24 {
+            for pitch_degrees in [-60.0_f64, -30.0, 0.0, 30.0, 60.0] {
+                let camera = Camera {
+                    yaw: step as f64 * std::f64::consts::TAU / 24.0,
+                    pitch: pitch_degrees.to_radians(),
+                    projection,
+                    ..base
+                };
+                let scene = scene_for(
+                    &project,
+                    &camera,
+                    &SceneOptions::new(View::Perspective),
+                    &conflicts,
+                );
+                if let Err(message) = check_all(&project, &scene, &owners, &camera) {
+                    panic!("{message}");
+                }
+            }
+        }
+    }
+}
+
+/// The same panel quads, grouped in document order instead of paint order.
+fn document_order_scene(
+    scene: &SceneDescription,
+    owners: &QuadOwners,
+    panels: usize,
+) -> SceneDescription {
+    let mut groups = vec![Vec::new(); panels];
+    let mut shared = Vec::new(); // room, shadows, lines
+    for primitive in &scene.primitives {
+        match primitive {
+            ScenePrimitive::Quad { corners, .. } => match owners.get(&quad_key(corners)) {
+                Some(&panel) => groups[panel].push(*primitive),
+                None => shared.push(*primitive),
+            },
+            ScenePrimitive::Line { .. } => shared.push(*primitive),
+        }
+    }
+    let mut primitives = shared;
+    for mut group in groups {
+        primitives.append(&mut group);
+    }
+    SceneDescription { primitives }
+}
+
+#[test]
+fn the_oracle_rejects_document_order() {
+    let project = qqq_project();
+    let owners = quad_owners(&project);
+    let camera = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+    let conflicts = EngineConflictReport::default();
+    let options = SceneOptions::new(View::Perspective);
+    let scene = scene_for(&project, &camera, &options, &conflicts);
+    assert!(
+        check_all(&project, &scene, &owners, &camera).is_ok(),
+        "the geometric paint order must pass the oracle"
+    );
+    let document = document_order_scene(&scene, &owners, project.panels.len());
+    assert!(
+        check_all(&project, &document, &owners, &camera).is_err(),
+        "the oracle must reject document order: that is the bug this plan fixes"
+    );
+}
+
+#[test]
+fn every_view_paints_the_nearest_panel_last() {
+    let project = qqq_project();
+    let owners = quad_owners(&project);
+    let conflicts = EngineConflictReport::default();
+    for view in [
+        View::Perspective,
+        View::Front,
+        View::Rear,
+        View::Top,
+        View::Bottom,
+    ] {
+        let camera = Camera::for_view(view, &project.room, VIEWPORT);
+        let scene = scene_for(&project, &camera, &SceneOptions::new(view), &conflicts);
+        if let Err(message) = check_all(&project, &scene, &owners, &camera) {
+            panic!("{view:?}: {message}");
+        }
+    }
 }
