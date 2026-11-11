@@ -3,8 +3,7 @@ use crate::document::Material;
 use crate::document::Panel;
 use crate::theme::Tokens;
 use gpui::{
-    div, prelude::*, rgb, rgba, ClickEvent, Context, Div, Stateful, StatefulInteractiveElement,
-    Styled,
+    div, prelude::*, rgb, ClickEvent, Context, Div, Stateful, StatefulInteractiveElement, Styled,
 };
 
 /// A field the settings dialog can focus for keyboard entry.
@@ -248,91 +247,82 @@ pub fn modal(root: &RootView, cx: &Context<RootView>) -> Div {
     };
     let t = Tokens::get();
     let panel = &settings.panel;
-    div()
-        .absolute()
-        .size_full()
-        .top_0()
-        .left_0()
-        .bg(rgba(t.overlay))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .w_96()
-                .bg(rgb(t.surface))
-                .rounded_md()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .text_color(rgb(t.ink))
-                .child(div().text_lg().child("Panel Settings"))
-                .child(dimension_row(SettingsField::Length, "Length", settings, cx))
-                .child(dimension_row(SettingsField::Width, "Width", settings, cx))
-                .child(dimension_row(
-                    SettingsField::Thickness,
-                    "Thickness",
-                    settings,
-                    cx,
-                ))
-                .child(name_row(settings, cx))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().w_20().child("Material"))
-                        .child(material_button(
-                            "Chipboard",
-                            Material::Chipboard,
-                            panel.material,
-                            cx,
-                        ))
-                        .child(material_button("MDF", Material::Mdf, panel.material, cx)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .children(crate::theme::MATERIAL_SWATCHES.map(|color| swatch(color, cx))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            div()
-                                .id("cancel")
-                                .px_3()
-                                .py_1()
-                                .bg(rgb(t.accent_soft))
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _e: &ClickEvent, _w, cx| {
-                                    this.cancel_settings();
-                                    cx.notify();
-                                }))
-                                .child("Cancel"),
-                        )
-                        .child(
-                            div()
-                                .id("ok")
-                                .px_3()
-                                .py_1()
-                                .bg(rgb(t.accent))
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _e: &ClickEvent, _w, cx| {
-                                    this.confirm_settings();
-                                    cx.notify();
-                                }))
-                                .child("OK"),
-                        ),
-                ),
-        )
+    crate::app::modal::backdrop().child(
+        div()
+            .w_96()
+            .bg(rgb(t.surface))
+            .rounded_md()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_color(rgb(t.ink))
+            .child(div().text_lg().child("Panel Settings"))
+            .child(dimension_row(SettingsField::Length, "Length", settings, cx))
+            .child(dimension_row(SettingsField::Width, "Width", settings, cx))
+            .child(dimension_row(
+                SettingsField::Thickness,
+                "Thickness",
+                settings,
+                cx,
+            ))
+            .child(name_row(settings, cx))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w_20().child("Material"))
+                    .child(material_button(
+                        "Chipboard",
+                        Material::Chipboard,
+                        panel.material,
+                        cx,
+                    ))
+                    .child(material_button("MDF", Material::Mdf, panel.material, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .children(crate::theme::MATERIAL_SWATCHES.map(|color| swatch(color, cx))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        div()
+                            .id("cancel")
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(t.accent_soft))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _e: &ClickEvent, _w, cx| {
+                                this.cancel_settings();
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    )
+                    .child(
+                        div()
+                            .id("ok")
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(t.accent))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _e: &ClickEvent, _w, cx| {
+                                this.confirm_settings();
+                                cx.notify();
+                            }))
+                            .child("OK"),
+                    ),
+            ),
+    )
 }
 
 /// The material selector button.
@@ -377,6 +367,7 @@ fn dimension_row(
     let focused = settings.focus == Some(field);
     let value = div()
         .id(format!("value-{label}"))
+        .debug_selector(move || format!("value-{label}"))
         .w_24()
         .px_1()
         .rounded_xs()

@@ -140,6 +140,17 @@ A named bar of the editor shell that hangs over the Viewport and covers part of 
 
 _Avoid_: chrome, overlay, floating panel, fixed panel, panel
 
+### Modal
+
+A full-window dialog layer that temporarily owns the editor. While a Modal is
+open, the Viewport receives no pointer input — hover, clicks, drags, and the
+wheel are blocked by its backdrop — and the keyboard is routed to the Modal's
+own handling. A Modal is not a Docker: it covers the whole window and blocks
+everything behind it, while a Docker owns only its own band. The pointer
+contract is recorded in ADR-0006.
+
+_Avoid_: popup, overlay
+
 ### MenuBar
 
 The window's top bar: a home action that returns to the start screen and the name of the open project. The MenuBar belongs to the window, not to the scene, and is not a Docker. Not implemented yet.

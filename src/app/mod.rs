@@ -1,5 +1,6 @@
 pub mod docker;
 pub mod files;
+pub mod modal;
 pub mod root;
 pub mod settings;
 pub mod startup;

@@ -1,5 +1,6 @@
 use gpui::{point, px, Modifiers, MouseButton, TestAppContext};
 use pro100r::app::root::RootView;
+use pro100r::app::viewport::Gesture;
 use pro100r::document::{Project, Room};
 use pro100r::engine::Engine;
 use pro100r::scene::describe::{SceneDescription, ScenePrimitive};
@@ -1065,5 +1066,105 @@ fn the_file_menu_opens_and_save_as_takes_a_name() {
     assert!(
         view.update(cx, |v, _cx| !v.state.file_menu_open),
         "a click outside must close the dropdown"
+    );
+}
+
+/// A full-window modal owns the pointer: the Viewport behind it must not see
+/// hover, clicks, drags, or scroll. Regression: the settings backdrop was an
+/// absolutely positioned sibling of the Viewport but did not occlude, so a
+/// click on a field also ran the Viewport's click handling and could select
+/// or clear a panel behind the dialog.
+#[gpui::test]
+fn the_settings_modal_owns_pointer_input() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_w, _cx| RootView::new(engine()));
+    let index = view.update(cx, |v, cx| {
+        let index = v
+            .add_panel_at(
+                pro100r::scene::pick::ActiveSurface::Floor,
+                pro100r::geometry::Vec3::new(1000.0, 1000.0, 0.0),
+            )
+            .expect("the panel must be placed");
+        v.state.select_only(index);
+        v.open_settings();
+        assert!(v.state.settings.is_some(), "the modal must open");
+        cx.notify();
+        index
+    });
+    cx.run_until_parked();
+
+    let backdrop = cx
+        .debug_bounds("modal-backdrop")
+        .expect("the modal backdrop must be painted");
+    let field = cx
+        .debug_bounds("value-Length")
+        .expect("the Length value field must be painted");
+    let outside_card = point(
+        px(backdrop.origin.x.as_f32() + 8.0),
+        px(backdrop.center().y.as_f32()),
+    );
+    let field_centre = point(px(field.center().x.as_f32()), px(field.center().y.as_f32()));
+
+    // Control: without the modal the same point is live scene, and a click
+    // there clears the selection. This keeps the assertions below honest.
+    view.update(cx, |v, cx| {
+        v.cancel_settings();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_click(outside_card, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _cx| v.state.selected),
+        None,
+        "control: the backdrop point must be live scene while no modal is open"
+    );
+
+    view.update(cx, |v, cx| {
+        v.state.select_only(index);
+        v.open_settings();
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    // A click on the dimmed backdrop, outside the card, is not a scene click:
+    // without occlusion it reaches the Viewport and clears the selection.
+    cx.simulate_click(outside_card, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _cx| v.state.selected),
+        Some(index),
+        "a click on the modal backdrop must not reach the Viewport"
+    );
+    assert_eq!(
+        view.update(cx, |v, _cx| v.interaction.clone()),
+        Gesture::None,
+        "the Viewport must not start a gesture under the modal"
+    );
+
+    // Clicking a field still works: the modal's controls are in front of the
+    // occluding backdrop, and the click must not reach the Viewport.
+    cx.simulate_click(field_centre, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _cx| v.state.settings.as_ref().and_then(|s| s.focus)),
+        Some(pro100r::app::settings::SettingsField::Length),
+        "clicking a modal field must focus it"
+    );
+    assert_eq!(
+        view.update(cx, |v, _cx| v.state.selected),
+        Some(index),
+        "clicking a modal field must not change the panel selection"
+    );
+
+    // Wheel input is blocked too: a modal locks the scene, rather than
+    // letting it scroll/zoom behind the dialog.
+    let camera = view.update(cx, |v, _cx| v.state.camera);
+    cx.simulate_event(scroll_at(field_centre));
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _cx| v.state.camera),
+        camera,
+        "the wheel over the modal must not zoom the Viewport"
     );
 }

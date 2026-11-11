@@ -3,12 +3,13 @@
 //! The storage layer owns paths and JSON; this module only turns clicks and
 //! typed names into `RootView` actions and renders the buffers.
 
+use crate::app::modal;
 use crate::app::root::RootView;
 use crate::app::AppState;
 use crate::io::storage;
 use crate::theme::Tokens;
 use gpui::{
-    div, prelude::*, px, rgb, rgba, ClickEvent, Context, Div, Stateful, StatefulInteractiveElement,
+    div, prelude::*, px, rgb, ClickEvent, Context, Div, Stateful, StatefulInteractiveElement,
     Styled,
 };
 
@@ -127,7 +128,7 @@ pub fn save_as_modal(state: &AppState, cx: &Context<RootView>) -> Div {
         return div();
     };
     let t = Tokens::get();
-    modal_overlay().child(
+    modal::backdrop().child(
         div()
             .w_96()
             .bg(rgb(t.surface))
@@ -221,7 +222,7 @@ pub fn open_modal(cx: &Context<RootView>) -> Div {
                 .child(label),
         );
     }
-    modal_overlay().child(
+    modal::backdrop().child(
         div()
             .w_112()
             .bg(rgb(t.surface))
@@ -243,22 +244,6 @@ pub fn open_modal(cx: &Context<RootView>) -> Div {
                 }),
             ))),
     )
-}
-
-/// The dimmed full-window backdrop shared by the file dialogs. It blocks the
-/// editor's pointer input; Escape and the dialog's own buttons close it.
-fn modal_overlay() -> Div {
-    let t = Tokens::get();
-    div()
-        .absolute()
-        .size_full()
-        .top_0()
-        .left_0()
-        .occlude()
-        .bg(rgba(t.overlay))
-        .flex()
-        .items_center()
-        .justify_center()
 }
 
 /// A dialog button. `primary` uses the accent surface.
