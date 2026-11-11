@@ -110,6 +110,20 @@ The engine-level representation of every user-visible edit, including adding, de
 
 The camera presentation of the scene: perspective, front, rear, top, or bottom. Changing View is not an editable document action and is not recorded in undo history.
 
+## Paint order
+
+The back-to-front sequence in which the Viewport paints Panels, so that a nearer
+Panel covers a farther one. Pairs of non-intersecting Panels whose screen
+silhouettes overlap are ordered geometrically; Panels that share no screen area
+fall back to their centre depth. The contract is recorded in ADR-0005.
+
+## Panel group
+
+All the drawable parts of one Panel — its faces, its edges, its hover and
+selection styling, and its conflict markers — painted together at the Panel's
+place in the Paint order. No other Panel's primitives ever appear inside a Panel
+group.
+
 ## Editor shell
 
 The window around the scene. These are UI terms: none of them is a domain entity.
