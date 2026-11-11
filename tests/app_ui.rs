@@ -1219,3 +1219,41 @@ fn keyboard_nudges_scale_with_shift_and_reach_the_limit_with_shift_alt() {
         "Shift+left must step back 10 mm from the limit"
     );
 }
+
+/// The panel settings modal resizes a dimension by typing into its value
+/// field; the ±1/±10/±100 stepper buttons are gone. This pins the removal so
+/// the modal cannot quietly grow the old control row back.
+#[gpui::test]
+fn the_settings_modal_has_no_dimension_stepper_buttons() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_w, _cx| RootView::new(engine()));
+    view.update(cx, |v, cx| {
+        let index = v
+            .add_panel_at(
+                pro100r::scene::pick::ActiveSurface::Floor,
+                pro100r::geometry::Vec3::new(1000.0, 1000.0, 0.0),
+            )
+            .expect("the panel must be placed");
+        v.state.select_only(index);
+        v.open_settings();
+        assert!(v.state.settings.is_some(), "the modal must open");
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    for selector in [
+        "step-Length-Length-1",
+        "step-Length-Length-100",
+        "step-Width-Width-1",
+        "step-Width-Width-100",
+    ] {
+        assert!(
+            cx.debug_bounds(selector).is_none(),
+            "the dimension stepper {selector} must not exist"
+        );
+    }
+    assert!(
+        cx.debug_bounds("value-Length").is_some(),
+        "the keyboard-editable Length value must stay"
+    );
+}

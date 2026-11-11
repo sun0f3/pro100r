@@ -114,7 +114,7 @@ impl PanelSettingsState {
     }
 
     /// Drops the focus without validating, used when another control takes
-    /// over (a step button, a lock, the material selector).
+    /// over (a lock or the material selector).
     pub fn clear_focus(&mut self) {
         self.focus = None;
         self.buffer.clear();
@@ -235,12 +235,12 @@ impl PanelSettingsState {
     }
 }
 
-/// The panel settings modal overlay: dimensions with lock toggles and step
-/// buttons, material, color, and OK/Cancel.
+/// The panel settings modal overlay: dimensions with lock toggles, material,
+/// color, and OK/Cancel.
 ///
-/// This gpui snapshot has no text-input element, so numeric entry uses step
-/// buttons (±1/±10/±100 mm); `PanelSettingsState::apply` accepts any exact
-/// value, so the data model loses nothing.
+/// This gpui snapshot has no text-input element, so a numeric field is
+/// edited by clicking it and typing; `PanelSettingsState::apply` accepts any
+/// exact value, so the data model loses nothing.
 pub fn modal(root: &RootView, cx: &Context<RootView>) -> Div {
     let Some(settings) = &root.state.settings else {
         return div();
@@ -353,9 +353,9 @@ fn material_button(
         .child(label)
 }
 
-/// One dimension row: label, focusable value, step buttons, and a lock
-/// toggle. Clicking the value focuses it for keyboard entry; a locked
-/// dimension is not focusable.
+/// One dimension row: label, focusable value, and a lock toggle. Clicking
+/// the value focuses it for keyboard entry; a locked dimension is not
+/// focusable.
 fn dimension_row(
     field: SettingsField,
     label: &'static str,
@@ -383,18 +383,13 @@ fn dimension_row(
                 }))
         })
         .child(settings.display(field));
-    let mut row = div()
+    div()
         .flex()
         .items_center()
         .gap_1()
         .child(div().w_20().child(label))
-        .child(value);
-    if editable {
-        for step in [-100.0, -10.0, -1.0, 1.0, 10.0, 100.0] {
-            row = row.child(step_button(field, label, step, cx));
-        }
-    }
-    row.child(lock_toggle(field, locked, cx))
+        .child(value)
+        .child(lock_toggle(field, locked, cx))
 }
 
 /// The optional name row: a focusable text field. An empty name is stored as
@@ -422,47 +417,6 @@ fn name_row(settings: &PanelSettingsState, cx: &Context<RootView>) -> Div {
                 }))
                 .child(settings.display(SettingsField::Name)),
         )
-}
-
-/// A ±step button for one dimension. Stepping drops any keyboard focus and
-/// applies immediately to the working copy.
-fn step_button(
-    field: SettingsField,
-    label: &'static str,
-    step: f64,
-    cx: &Context<RootView>,
-) -> Stateful<Div> {
-    let t = Tokens::get();
-    div()
-        .id(format!("step-{label}-{field:?}-{step}"))
-        .px_1()
-        .bg(rgb(t.field))
-        .rounded_xs()
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _e: &ClickEvent, _w, cx| {
-            if let Some(settings) = this.state.settings.as_mut() {
-                settings.clear_focus();
-                let panel = &mut settings.panel;
-                let value = match field {
-                    SettingsField::Length => panel.length,
-                    SettingsField::Width => panel.width,
-                    _ => panel.thickness,
-                } + step;
-                if value > 0.0 {
-                    match field {
-                        SettingsField::Length => panel.length = value,
-                        SettingsField::Width => panel.width = value,
-                        _ => panel.thickness = value,
-                    }
-                }
-            }
-            cx.notify();
-        }))
-        .child(if step > 0.0 {
-            format!("+{step:.0}")
-        } else {
-            format!("{step:.0}")
-        })
 }
 
 /// The lock toggle beside one dimension.
