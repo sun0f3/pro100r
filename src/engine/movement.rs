@@ -2,6 +2,7 @@ use crate::document::axis::Axis;
 use crate::document::session::View;
 use crate::document::{CollisionMode, Panel, Room};
 use crate::engine::collision::allowed_position;
+use crate::geometry::bounds::limits_for_axis;
 use crate::geometry::Vec3;
 
 /// The toolbar movement directions, along the ROOM's fixed axes.
@@ -40,6 +41,24 @@ pub enum KeyboardMove {
     Down,
     Left,
     Right,
+}
+
+/// How far one keyboard nudge moves a panel. The modifier ladder is part of
+/// the keyboard-first contract: a bare arrow is fine, Shift is coarse, and
+/// Shift+Alt travels all the way (ADR-0007).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyboardStep {
+    /// A bounded nudge of this many millimetres.
+    Millimetres(f64),
+    /// Travel in the direction until the panel reaches its limit.
+    ToLimit,
+}
+
+impl KeyboardStep {
+    /// What an unmodified arrow key does: one millimetre.
+    pub const FINE: Self = Self::Millimetres(1.0);
+    /// What Shift+arrow does: ten millimetres.
+    pub const COARSE: Self = Self::Millimetres(10.0);
 }
 
 /// "Far enough" that clamping always lands the panel exactly on the limit.
@@ -87,7 +106,15 @@ pub fn move_on_plane(
 }
 
 /// Moves the panel as far as the constraints permit along `axis`, in the
-/// signed `direction`. The toolbar "move to limit" command.
+/// signed `direction`. The toolbar "move to limit" command and the
+/// Shift+Alt+arrow keyboard command.
+///
+/// "To the limit" always ends at a finite place. In Basic mode without the
+/// bypass the limit is the nearest valid boundary — a neighbour or the room
+/// wall. In Advanced mode, or with the bypass active, collision checks do
+/// not bound the move, so the room wall is the limit; sending the panel
+/// `TO_LIMIT` millimetres away instead would leave it at an absurd
+/// coordinate far outside the room.
 #[allow(clippy::too_many_arguments)]
 pub fn move_to_limit(
     panel: &Panel,
@@ -100,6 +127,9 @@ pub fn move_to_limit(
     bypass: bool,
 ) -> Vec3 {
     let sign = if direction < 0.0 { -1.0 } else { 1.0 };
+    if bypass || mode == CollisionMode::Advanced {
+        return to_room_wall(panel, room, axis, sign);
+    }
     move_along_axis(
         panel,
         index,
@@ -110,6 +140,61 @@ pub fn move_to_limit(
         mode,
         bypass,
     )
+}
+
+/// The panel's centre with its leading face flush with the room wall on the
+/// signed side of `axis`. Neighbours are ignored: the caller uses this when
+/// collision checks do not bound the move.
+fn to_room_wall(panel: &Panel, room: &Room, axis: Axis, sign: f64) -> Vec3 {
+    let axis_index = axis.index();
+    let aabb = panel.aabb();
+    let extent = aabb.size().component(axis_index);
+    let limits = limits_for_axis(&room.bounds(), &aabb, &[], axis_index, sign);
+    // limits are allowed min-corner coordinates; convert back to a centre.
+    let corner = if sign > 0.0 { limits.max } else { limits.min };
+    panel
+        .position
+        .with_component(axis_index, corner + extent / 2.0)
+}
+
+/// The centre position after a keyboard nudge in the screen direction `dir`.
+///
+/// The screen direction resolves through [`keyboard_move_axes`], so the
+/// nudge follows the window — the current view's screen basis — rather than
+/// the room's fixed axes. `step` is either a distance in millimetres or
+/// [`KeyboardStep::ToLimit`], which travels until the panel reaches its
+/// limit.
+///
+/// Keyboard nudges never bypass the collision checks: the panel always stops
+/// at the nearest valid boundary in Basic mode. Shift scales the step, it is
+/// not the pointer gesture's collision bypass (ADR-0007).
+#[allow(clippy::too_many_arguments)]
+pub fn keyboard_move(
+    panel: &Panel,
+    index: usize,
+    panels: &[Panel],
+    room: &Room,
+    view: View,
+    right: Vec3,
+    up: Vec3,
+    dir: KeyboardMove,
+    step: KeyboardStep,
+    mode: CollisionMode,
+) -> Vec3 {
+    let (axis, sign) = keyboard_move_axes(view, right, up, dir);
+    match step {
+        KeyboardStep::Millimetres(distance) => move_along_axis(
+            panel,
+            index,
+            panels,
+            room,
+            axis,
+            sign * distance,
+            mode,
+            false,
+        ),
+        KeyboardStep::ToLimit => move_to_limit(panel, index, panels, room, axis, sign, mode, false),
+    }
 }
 
 /// The resized panel along a room axis, or `None` when the dimension is
@@ -130,8 +215,6 @@ pub fn resize_axis(
     mode: CollisionMode,
     bypass: bool,
 ) -> Option<Panel> {
-    use crate::geometry::bounds::limits_for_axis;
-
     // The resize axis is a room axis; the panel dimension it changes is
     // whichever one runs along that axis.
     let dimension = if panel.axis_for_length() == axis {
@@ -214,8 +297,6 @@ pub fn resize_corner(
     mode: CollisionMode,
     bypass: bool,
 ) -> Option<Panel> {
-    use crate::geometry::bounds::limits_for_axis;
-
     let mut resized = panel.clone();
     let mut changed = false;
     for (axis, sign) in axes {
@@ -480,6 +561,197 @@ mod tests {
             ),
             (Axis::X, -1.0)
         );
+    }
+
+    /// The screen basis of the Front view.
+    fn front_basis() -> (Vec3, Vec3) {
+        (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
+    }
+
+    #[test]
+    fn a_shift_nudge_moves_ten_millimetres() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panel = Panel::new(Vec3::new(1000.0, 1000.0, 1000.0), Orientation::LengthAlongX);
+        let panels = vec![panel.clone()];
+        let (right, up) = front_basis();
+        let moved = keyboard_move(
+            &panel,
+            0,
+            &panels,
+            &room,
+            View::Front,
+            right,
+            up,
+            KeyboardMove::Right,
+            KeyboardStep::COARSE,
+            CollisionMode::Basic,
+        );
+        assert_eq!(moved.x, 1010.0, "Shift+arrow must move ten millimetres");
+        assert_eq!(moved.y, panel.position.y, "the other axes do not change");
+        assert_eq!(moved.z, panel.position.z, "the other axes do not change");
+    }
+
+    #[test]
+    fn a_fine_nudge_stays_one_millimetre() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panel = Panel::new(Vec3::new(1000.0, 1000.0, 1000.0), Orientation::LengthAlongX);
+        let panels = vec![panel.clone()];
+        let (right, up) = front_basis();
+        let moved = keyboard_move(
+            &panel,
+            0,
+            &panels,
+            &room,
+            View::Front,
+            right,
+            up,
+            KeyboardMove::Right,
+            KeyboardStep::FINE,
+            CollisionMode::Basic,
+        );
+        assert_eq!(moved.x, 1001.0);
+    }
+
+    #[test]
+    fn a_nudge_follows_the_window_direction_not_the_room_axis() {
+        // In the Rear view the window's right is the room's -X. A Right nudge
+        // must therefore decrease X even though "right" is +X in the room.
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panel = Panel::new(Vec3::new(1000.0, 1000.0, 1000.0), Orientation::LengthAlongX);
+        let panels = vec![panel.clone()];
+        let moved = keyboard_move(
+            &panel,
+            0,
+            &panels,
+            &room,
+            View::Rear,
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            KeyboardMove::Right,
+            KeyboardStep::COARSE,
+            CollisionMode::Basic,
+        );
+        assert_eq!(moved.x, 990.0, "screen-right in Rear is -X");
+    }
+
+    #[test]
+    fn a_coarse_nudge_is_clamped_by_the_room_wall() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        // Already flush with the far wall: the max corner sits at X = 4000.
+        let panel = Panel::new(Vec3::new(3700.0, 1000.0, 1000.0), Orientation::LengthAlongX);
+        let panels = vec![panel.clone()];
+        let (right, up) = front_basis();
+        let moved = keyboard_move(
+            &panel,
+            0,
+            &panels,
+            &room,
+            View::Front,
+            right,
+            up,
+            KeyboardMove::Right,
+            KeyboardStep::COARSE,
+            CollisionMode::Basic,
+        );
+        assert_eq!(moved.x, 3700.0, "a blocked nudge stays flush with the wall");
+    }
+
+    #[test]
+    fn a_coarse_nudge_is_clamped_by_a_neighbour() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        // The moving panel spans X from 690 to 1290; a 20 mm nudge would push
+        // its max corner to 1310, past the neighbour's min corner at 1300.
+        let mut moving = Panel::new(Vec3::new(990.0, 100.0, 100.0), Orientation::LengthAlongX);
+        moving.length = 600.0;
+        let mut neighbour = Panel::new(Vec3::new(1600.0, 100.0, 100.0), Orientation::LengthAlongX);
+        neighbour.length = 600.0;
+        let panels = vec![moving.clone(), neighbour];
+        let (right, up) = front_basis();
+        // The nudge must stop flush: max X exactly 1300, so the centre is at
+        // 1000.
+        let step = KeyboardStep::Millimetres(20.0);
+        let moved = keyboard_move(
+            &moving,
+            0,
+            &panels,
+            &room,
+            View::Front,
+            right,
+            up,
+            KeyboardMove::Right,
+            step,
+            CollisionMode::Basic,
+        );
+        assert_eq!(moved.x, 1000.0, "the nudge stops flush with the neighbour");
+    }
+
+    #[test]
+    fn a_keyboard_nudge_to_the_limit_travels_across_the_room() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panel = Panel::new(Vec3::new(300.0, 500.0, 500.0), Orientation::LengthAlongX);
+        let panels = vec![panel.clone()];
+        let (right, up) = front_basis();
+        let moved = keyboard_move(
+            &panel,
+            0,
+            &panels,
+            &room,
+            View::Front,
+            right,
+            up,
+            KeyboardMove::Right,
+            KeyboardStep::ToLimit,
+            CollisionMode::Basic,
+        );
+        assert_eq!(moved.x, 3700.0, "the panel stops flush with the far wall");
+    }
+
+    #[test]
+    fn a_keyboard_nudge_to_the_limit_stops_at_a_neighbour() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut moving = Panel::new(Vec3::new(300.0, 100.0, 100.0), Orientation::LengthAlongX);
+        moving.length = 600.0;
+        let mut neighbour = Panel::new(Vec3::new(1500.0, 100.0, 100.0), Orientation::LengthAlongX);
+        neighbour.length = 600.0;
+        let panels = vec![moving.clone(), neighbour];
+        let (right, up) = front_basis();
+        let moved = keyboard_move(
+            &moving,
+            0,
+            &panels,
+            &room,
+            View::Front,
+            right,
+            up,
+            KeyboardMove::Right,
+            KeyboardStep::ToLimit,
+            CollisionMode::Basic,
+        );
+        assert_eq!(
+            moved.x, 900.0,
+            "the near face stops exactly at the neighbour"
+        );
+    }
+
+    #[test]
+    fn a_nudge_to_the_limit_in_advanced_mode_stops_at_the_room_wall() {
+        // Advanced mode permits overlaps and life outside the room, so it
+        // supplies no collision bound. The command must still end at a finite
+        // place: the room wall, not 10^307 millimetres away.
+        let room = Room::new(1000.0, 1000.0, 1000.0).unwrap();
+        let panel = Panel::new(Vec3::new(300.0, 500.0, 500.0), Orientation::LengthAlongX);
+        let panels = vec![panel.clone()];
+        let moved = move_to_limit(
+            &panel,
+            0,
+            &panels,
+            &room,
+            Axis::X,
+            1.0,
+            CollisionMode::Advanced,
+            false,
+        );
+        assert_eq!(moved.x, 700.0, "the panel stops flush with the far wall");
     }
 
     #[test]

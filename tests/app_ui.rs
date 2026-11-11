@@ -1168,3 +1168,54 @@ fn the_settings_modal_owns_pointer_input() {
         "the wheel over the modal must not zoom the Viewport"
     );
 }
+
+/// The real key path for the modifier ladder (ADR-0007): the arrows move the
+/// selected panel 1 mm bare, 10 mm with Shift, and all the way to the limit
+/// with Shift+Alt — always along the window's screen direction.
+#[gpui::test]
+fn keyboard_nudges_scale_with_shift_and_reach_the_limit_with_shift_alt() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_w, _cx| RootView::new(engine()));
+    let index = view.update(cx, |v, _cx| {
+        let index = v
+            .add_panel_at(
+                pro100r::scene::pick::ActiveSurface::Floor,
+                pro100r::geometry::Vec3::new(1000.0, 1000.0, 0.0),
+            )
+            .expect("the panel must be placed");
+        v.state.selected = Some(index);
+        index
+    });
+    cx.run_until_parked();
+
+    let position = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |v, _cx| v.state.engine.panel(index).unwrap().position)
+    };
+
+    cx.simulate_keystrokes("right");
+    assert_eq!(position(cx).x, 1001.0, "a bare arrow moves 1 mm");
+
+    cx.simulate_keystrokes("shift-right");
+    assert_eq!(
+        position(cx).x,
+        1011.0,
+        "Shift+arrow moves 10 mm, not to the limit"
+    );
+
+    cx.simulate_keystrokes("shift-alt-right");
+    let panel = view.update(cx, |v, _cx| v.state.engine.panel(index).unwrap().clone());
+    assert_eq!(
+        panel.aabb().max.x,
+        4000.0,
+        "Shift+Alt+arrow stops flush with the far wall, got {:?}",
+        panel.position
+    );
+
+    // The same ladder applies to WASD, which is an alias for the arrows.
+    cx.simulate_keystrokes("shift-left");
+    assert_eq!(
+        position(cx).x,
+        3690.0,
+        "Shift+left must step back 10 mm from the limit"
+    );
+}

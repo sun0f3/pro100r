@@ -61,7 +61,9 @@ pub struct AppState {
     /// rendering.
     pub conflicts: EngineConflictReport,
     /// True while the Shift key is held. Drives the collision bypass
-    /// during a move or resize. This is a **field**, not a method.
+    /// during a pointer move or resize gesture. Keyboard nudges never
+    /// bypass: there Shift scales their step (ADR-0007). This is a
+    /// **field**, not a method.
     pub shift_held: bool,
     /// Every selected panel. The primary selection is `selected` and is
     /// always the last entry here; a plain click replaces the list.

@@ -7,7 +7,7 @@ use crate::app::{AppState, PanelSettingsState, SaveAsState, ShellRequest, Toolba
 use crate::document::{Axis, CollisionMode, Orientation, Panel, Project, Room};
 use crate::engine::collision::EngineConflictReport;
 use crate::engine::movement::{
-    keyboard_move_axes, move_on_plane, move_to_limit, resize_axis, KeyboardMove, MoveDirection,
+    keyboard_move, move_to_limit, resize_axis, KeyboardMove, KeyboardStep, MoveDirection,
 };
 use crate::engine::{EditKind, Engine};
 use crate::geometry::Vec3;
@@ -342,9 +342,26 @@ impl RootView {
         self.refresh_conflicts();
     }
 
-    /// The keyboard movement command: 1 mm per step in the main plane of
-    /// the current view. The step changes exactly one room axis.
+    /// The plain arrow-key command: one millimetre in the window's screen
+    /// direction (see [`Self::nudge_selected`]).
     pub fn move_selected_by(&mut self, dir: KeyboardMove) {
+        self.nudge_selected(dir, KeyboardStep::FINE);
+    }
+
+    /// A keyboard nudge in the window's screen direction, scaled by `step`.
+    ///
+    /// This is the single keyboard movement path. Shift+arrow passes
+    /// [`KeyboardStep::COARSE`] (10 mm) and Shift+Alt+arrow passes
+    /// [`KeyboardStep::ToLimit`]. The direction resolves against the camera's
+    /// screen basis, so the panel follows the arrow as drawn on screen in
+    /// every View, including Perspective. The move is still clamped by the
+    /// collision mode: Shift scales the step, it is not the pointer
+    /// gesture's collision bypass (ADR-0007).
+    ///
+    /// A nudge that resolves to the current position records no Command, so
+    /// pressing an arrow into a wall does not fill the undo history with
+    /// empty edits.
+    pub fn nudge_selected(&mut self, dir: KeyboardMove, step: KeyboardStep) {
         let Some(index) = self.state.selected else {
             return;
         };
@@ -352,23 +369,24 @@ impl RootView {
             return;
         };
         let (right, up) = self.state.camera.screen_basis();
-        let (axis, sign) = keyboard_move_axes(self.state.engine.view(), right, up, dir);
-        let delta = Vec3::ZERO.with_component(axis.index(), sign); // 1 mm
         let room = self.state.engine.project().room;
-        let moved = move_on_plane(
+        let moved = keyboard_move(
             &panel,
             index,
             self.state.engine.panels(),
             &room,
-            delta,
+            self.state.engine.view(),
+            right,
+            up,
+            dir,
+            step,
             self.state.engine.collision_mode(),
-            self.state.shift_held,
         );
         let mut panel = panel;
         panel.position = moved;
         self.state
             .engine
-            .replace_panel(index, panel, EditKind::Move);
+            .replace_panels(vec![(index, panel)], EditKind::Move);
         self.refresh_conflicts();
     }
 
@@ -592,17 +610,59 @@ impl RootView {
         self.state.file_menu_open = false;
     }
 
+    /// The screen direction of a movement key. The arrow keys and WASD are
+    /// the same four directions: the arrow as drawn on screen, not the room
+    /// axis (ADR-0007).
+    fn screen_direction(key: &str) -> Option<KeyboardMove> {
+        match key {
+            "up" | "w" => Some(KeyboardMove::Up),
+            "down" | "s" => Some(KeyboardMove::Down),
+            "left" | "a" => Some(KeyboardMove::Left),
+            "right" | "d" => Some(KeyboardMove::Right),
+            _ => None,
+        }
+    }
+
+    /// Applies a movement key through the modifier ladder — 1 mm bare,
+    /// 10 mm with Shift, to the limit with Shift+Alt — and reports whether the
+    /// key was consumed.
+    ///
+    /// Cmd/Ctrl combinations are not movements, so they fall through to the
+    /// shortcut map. Alt without Shift is reserved and consumed silently
+    /// rather than moving the panel.
+    fn handle_move_key(&mut self, key: &str, modifiers: &gpui::Modifiers) -> bool {
+        let Some(dir) = Self::screen_direction(key) else {
+            return false;
+        };
+        if modifiers.control || modifiers.platform {
+            return false;
+        }
+        let step = match (modifiers.shift, modifiers.alt) {
+            (true, true) => KeyboardStep::ToLimit,
+            (true, false) => KeyboardStep::COARSE,
+            (false, false) => KeyboardStep::FINE,
+            (false, true) => return true,
+        };
+        self.nudge_selected(dir, step);
+        true
+    }
+
     /// The keyboard map, applied to every key down/up on the root view.
     ///
     /// Key decision (the spec assigns D to both movement and deletion):
     /// D moves the panel RIGHT, matching the WASD convention and story 49's
     /// screen-aligned movement; deletion happens on Delete/Backspace (and
     /// the toolbar button), which keeps both stories satisfiable.
+    ///
+    /// Movement is keyboard-first and laddered (ADR-0007): a bare arrow or
+    /// WASD key moves 1 mm in the window's screen direction, Shift makes that
+    /// 10 mm, and Shift+Alt travels to the limit. Cmd/Ctrl combinations are
+    /// never movements, so they still reach the shortcut arms below.
     fn on_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) {
         let key = keystroke.key.as_str();
         let modifiers = &keystroke.modifiers;
         // Shift tracking drives the collision bypass for the duration of a
-        // gesture.
+        // pointer gesture.
         self.state.shift_held = modifiers.shift;
         // The settings dialog owns the keyboard while it is open: typed text
         // goes to the focused field and global shortcuts stay disabled, so
@@ -633,6 +693,10 @@ impl RootView {
             cx.notify();
             return;
         }
+        if self.handle_move_key(key, modifiers) {
+            cx.notify();
+            return;
+        }
         // Guarded (modified) arms come first: a plain "s" arm would swallow
         // cmd+s otherwise.
         match key {
@@ -644,14 +708,6 @@ impl RootView {
             }
             "n" if modifiers.platform => self.request_new(cx),
             "o" if modifiers.platform => self.begin_open(),
-            "w" => self.move_selected_by(KeyboardMove::Up),
-            "s" => self.move_selected_by(KeyboardMove::Down),
-            "a" => self.move_selected_by(KeyboardMove::Left),
-            "d" => self.move_selected_by(KeyboardMove::Right),
-            "up" => self.move_selected_by(KeyboardMove::Up),
-            "down" => self.move_selected_by(KeyboardMove::Down),
-            "left" => self.move_selected_by(KeyboardMove::Left),
-            "right" => self.move_selected_by(KeyboardMove::Right),
             "i" if !modifiers.control && !modifiers.platform => self.toggle_collision_mode(),
             "delete" | "backspace" => self.delete_selected(),
             "f11" => self.toggle_fullscreen(),
@@ -1197,10 +1253,11 @@ fn panel_axis_locked(panel: &Panel, axis: Axis) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{Axis, CollisionMode, Material, Project, Room};
-    use crate::engine::movement::{KeyboardMove, MoveDirection};
+    use crate::document::{Axis, CollisionMode, Material, Project, Room, View};
+    use crate::engine::movement::{KeyboardMove, KeyboardStep, MoveDirection};
     use crate::engine::Engine;
     use crate::geometry::Vec3;
+    use crate::scene::camera::Camera;
     use crate::scene::pick::ActiveSurface;
     use crate::scene::VIEWPORT;
 
@@ -1542,6 +1599,100 @@ mod tests {
     }
 
     #[test]
+    fn a_shift_nudge_steps_ten_millimetres() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        let before = r.state.engine.panel(index).unwrap().position;
+        r.nudge_selected(KeyboardMove::Right, KeyboardStep::COARSE);
+        let after = r.state.engine.panel(index).unwrap().position;
+        assert!(
+            (after.x - before.x - 10.0).abs() < 1e-9,
+            "Shift+arrow must move 10 mm, moved {before:?} -> {after:?}"
+        );
+    }
+
+    #[test]
+    fn a_shift_alt_nudge_travels_to_the_limit() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        r.nudge_selected(KeyboardMove::Right, KeyboardStep::ToLimit);
+        let p = r.state.engine.panel(index).unwrap();
+        // The panel is 600 mm long along X, so flush against the 4000 mm wall
+        // its centre sits at 3700.
+        assert_eq!(p.position.x, 3700.0, "the panel stops flush with the wall");
+    }
+
+    #[test]
+    fn a_nudge_uses_the_window_direction() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        // In the Rear view window-right is the room's -X, so the same arrow
+        // must move the panel the opposite way from the Front view.
+        let room = r.state.engine.project().room;
+        r.state.engine.set_view(View::Rear);
+        r.state.camera = Camera::for_view(View::Rear, &room, VIEWPORT);
+        let before = r.state.engine.panel(index).unwrap().position;
+        r.nudge_selected(KeyboardMove::Right, KeyboardStep::COARSE);
+        let after = r.state.engine.panel(index).unwrap().position;
+        assert_eq!(
+            after.x,
+            before.x - 10.0,
+            "screen-right in Rear is -X, got {before:?} -> {after:?}"
+        );
+        // The travel to the limit follows the same window direction: it ends
+        // flush with the near X wall, whose inside face is at 0, so the
+        // panel's centre is at 300.
+        r.nudge_selected(KeyboardMove::Right, KeyboardStep::ToLimit);
+        assert_eq!(
+            r.state.engine.panel(index).unwrap().position.x,
+            300.0,
+            "the to-limit nudge must travel in window coordinates"
+        );
+    }
+
+    #[test]
+    fn a_nudge_never_bypasses_the_collision_check() {
+        let mut r = root();
+        let first = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        // The second panel starts 10 mm to the right of the first one's max
+        // X corner: a 10 mm Shift nudge would overlap it if Shift bypassed.
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1610.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.selected = Some(first);
+        r.nudge_selected(KeyboardMove::Right, KeyboardStep::COARSE);
+        let after = r.state.engine.panel(first).unwrap().position;
+        assert_eq!(after.x, 1010.0, "the nudge stops flush with the neighbour");
+        assert!(
+            !r.state.conflicts.conflicting.contains(&first),
+            "Shift+arrow must not create a conflict"
+        );
+    }
+
+    #[test]
+    fn a_blocked_nudge_records_no_command() {
+        let mut r = root();
+        // Placed flush with the far wall, so a right nudge cannot move it.
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(3700.0, 1000.0, 0.0))
+            .unwrap();
+        r.state.selected = Some(index);
+        r.nudge_selected(KeyboardMove::Right, KeyboardStep::COARSE);
+        assert_eq!(r.state.engine.panel(index).unwrap().position.x, 3700.0);
+        // The only command in history is the panel's creation: undo removes
+        // the panel instead of replaying an empty move.
+        r.undo();
+        assert_eq!(r.state.engine.panels().len(), 0);
+    }
+
+    #[test]
     fn toolbar_movement_continues_to_the_limit() {
         let mut r = root();
         let index = r
@@ -1553,31 +1704,6 @@ mod tests {
             p.x > 1000.0,
             "the panel travelled until it hit a limit, got {p:?}"
         );
-    }
-
-    #[test]
-    fn moving_with_shift_bypasses_the_collision_check() {
-        let mut r = root();
-        // Two overlapping panels.
-        let first = r
-            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
-            .unwrap();
-        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
-            .unwrap();
-        // The placement selects the newest panel; move the first one.
-        r.state.selected = Some(first);
-        r.state.shift_held = true;
-        let before = r.state.engine.panel(first).unwrap().position;
-        r.move_selected_by(KeyboardMove::Right);
-        let after = r.state.engine.panel(first).unwrap().position;
-        assert!(
-            (after.x - before.x - 1.0).abs() < 1e-9,
-            "shift bypassed the check"
-        );
-        // The conflict remains after Shift is released.
-        r.state.shift_held = false;
-        r.refresh_conflicts();
-        assert!(r.state.conflicts.conflicting.contains(&first));
     }
 
     #[test]
@@ -1603,24 +1729,28 @@ mod tests {
     }
 
     #[test]
-    fn undoing_a_conflicting_move_restores_the_position_and_clears_the_conflict() {
+    fn undoing_a_conflicting_nudge_restores_the_position_and_clears_the_conflict() {
         let mut r = root();
         let index = r
             .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
             .unwrap();
-        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+        // 10 mm to the right of the first panel's max X corner.
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1610.0, 1000.0, 0.0))
             .unwrap();
-        // The placement selects the newest panel; move the first one.
+        // Advanced mode lets the nudge overlap the neighbour on purpose.
+        r.state.engine.set_collision_mode(CollisionMode::Advanced);
         r.state.selected = Some(index);
         let before = r.state.engine.panel(index).unwrap().position;
-        r.state.shift_held = true;
-        r.move_selected_by(KeyboardMove::Right);
-        r.state.shift_held = false;
+        r.nudge_selected(KeyboardMove::Right, KeyboardStep::Millimetres(20.0));
         r.refresh_conflicts();
         assert!(r.state.conflicts.conflicting.contains(&index));
         r.undo();
         r.refresh_conflicts();
         assert_eq!(r.state.engine.panel(index).unwrap().position, before);
+        assert!(
+            !r.state.conflicts.conflicting.contains(&index),
+            "undo must clear the conflict"
+        );
     }
 
     #[test]

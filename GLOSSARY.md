@@ -75,6 +75,17 @@ Dragging a handle moves that in-plane corner to the pointer while the diagonally
 opposite corner stays fixed. Locked dimensions are not resized. The decision is
 recorded in ADR-0004.
 
+## Keyboard nudge
+
+A one-key move of the selected Panel in the **window's** screen direction. The
+arrow keys and WASD share the four directions; the camera's screen basis maps
+each onto the room axis that dominates it, so the Panel follows the arrow as
+drawn on screen in every View. The distance scales with the modifiers: a bare
+arrow moves 1 mm, **Shift+arrow** moves 10 mm, and **Shift+Alt+arrow** travels
+until the Panel reaches its limit — the nearest valid boundary in Basic mode,
+otherwise the room wall. Every nudge that moves the Panel is one undoable
+Command. The decision is recorded in ADR-0007.
+
 ## X-ray
 
 A future scene mode that shows hidden panel faces and edges as well, instead of
@@ -100,7 +111,10 @@ A condition in which a panel overlaps another panel or extends outside the room.
 
 ## Collision bypass
 
-A temporary state, activated by holding Shift during a move or resize, in which conflict checks are suspended. Releasing Shift leaves the resulting Conflict in place.
+A temporary state, activated by holding Shift during a pointer move or resize
+gesture, in which conflict checks are suspended. Releasing Shift leaves the
+resulting Conflict in place. Keyboard nudges never bypass the checks: there
+Shift scales the step (ADR-0007).
 
 ## Command
 
