@@ -83,9 +83,9 @@ const AXIS_LENGTH_FRACTION: f64 = 0.4;
 
 impl SceneDescription {
     /// Describes the scene: the room's visible surfaces with a grid, the
-    /// world axes at the visible interior corner, then every panel with lit
-    /// faces and silhouette edges, selection highlighting, and conflict
-    /// markers.
+    /// world axes at the visible interior corner, then every panel in paint
+    /// order with lit faces and silhouette edges, selection highlighting, and
+    /// conflict markers.
     ///
     /// `options.view` decides which room surfaces exist on screen:
     /// Perspective shows the three far surfaces, a standard view exactly one.
@@ -141,7 +141,13 @@ impl SceneDescription {
             }
         }
 
-        for (index, panel) in project.panels.iter().enumerate() {
+        // Panels paint back to front, not in document order: with no depth
+        // buffer the last group painted is the one on top. Faces, edges,
+        // selection and conflict markers stay one contiguous group per panel.
+        let boxes: Vec<Aabb> = project.panels.iter().map(Panel::aabb).collect();
+        let order = crate::scene::order::paint_order(&boxes, camera);
+        for index in order {
+            let panel = &project.panels[index];
             let selected = options.is_selected(index);
             let hovered = options.hover == Some(index);
             let conflicting = conflicts.conflicting.contains(&index);
