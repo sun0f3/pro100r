@@ -462,3 +462,61 @@ fn every_view_paints_the_nearest_panel_last() {
         }
     }
 }
+
+/// Cameras whose position crosses the plane `x = seam_x`, 0.01 rad to either
+/// side of each yaw that puts the camera on that plane. Two yaw solutions
+/// exist for every seam, hence four cameras.
+fn flip_cameras(base: &Camera, seam_x: f64) -> Vec<Camera> {
+    let ratio = (seam_x - base.target.x) / (base.distance * base.pitch.cos());
+    if ratio.abs() > 1.0 {
+        return Vec::new();
+    }
+    let yaw = ratio.acos();
+    let mut cameras = Vec::new();
+    for sign in [-1.0, 1.0] {
+        for step in [-0.01, 0.01] {
+            cameras.push(Camera {
+                yaw: sign * yaw + step,
+                ..*base
+            });
+        }
+    }
+    cameras
+}
+
+#[test]
+fn the_order_is_right_on_both_sides_of_each_separating_plane() {
+    let project = qqq_project();
+    let owners = quad_owners(&project);
+    let conflicts = EngineConflictReport::default();
+    let base = Camera::for_view(View::Perspective, &project.room, VIEWPORT);
+    // A and C share x = 589.73; B and C share x = 45.93.
+    let seams = [
+        project.panels[0].aabb().min.x,
+        project.panels[1].aabb().max.x,
+    ];
+    for seam in seams {
+        let cameras = flip_cameras(&base, seam);
+        assert!(
+            !cameras.is_empty(),
+            "the fixture must place the camera on both sides of x = {seam}"
+        );
+        for camera in cameras {
+            for projection in [Projection::Perspective, Projection::Orthographic] {
+                let camera = Camera {
+                    projection,
+                    ..camera
+                };
+                let scene = scene_for(
+                    &project,
+                    &camera,
+                    &SceneOptions::new(View::Perspective),
+                    &conflicts,
+                );
+                if let Err(message) = check_all(&project, &scene, &owners, &camera) {
+                    panic!("seam x = {seam}: {message}");
+                }
+            }
+        }
+    }
+}
