@@ -1,0 +1,15 @@
+[package]
+name = "pro100r"
+version.workspace = true
+edition.workspace = true
+description = "Native pro100r desktop application"
+
+[dependencies]
+pro100r-core = { workspace = true }
+pro100r-engine = { workspace = true }
+pro100r-ui = { workspace = true }
+eframe = { workspace = true }
+
+[dev-dependencies]
+# The editor preview example writes its screenshot with this encoder.
+image = { version = "0.25", default-features = false, features = ["png"] }

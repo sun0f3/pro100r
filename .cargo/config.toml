@@ -1,0 +1,3 @@
+# `cargo xtask` runs the repository checks (layering, toolkit isolation, theme).
+[alias]
+xtask = "run --package pro100r-xtask --"

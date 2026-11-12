@@ -1,115 +1,88 @@
-# Environment Findings — GPUI on this machine
+# Environment Findings — egui on this machine
 
-Verified empirically on 2026-11-06. These are facts, not guesses; each was tested.
+Empirically verified on 2026-11-12, during the migration from GPUI to egui.
+These are facts measured here, not guesses.
 
 ## Toolchain
 
-- Default `rustc` is **1.94.0** — **too old**. `gpui-pre` 0.3.11 uses `std::hint::cold_path`,
-  still unstable in 1.94 → `error[E0658]: use of unstable library feature 'cold_path'`.
-- **Rust 1.98.1** is installed (`rustup toolchain list` → `1.98.1-aarch64-apple-darwin`).
-  Use it via a `rust-toolchain.toml` pinning `channel = "1.98.1"`. `cold_path` compiles fine there.
-- Machine: Apple M1 Pro, Metal 3, `MTLCreateSystemDefaultDevice()` returns "Apple M1 Pro".
+- Rust 1.98.1 via `rust-toolchain.toml`. The workspace builds with
+  `cargo build --offline` because the registry cache already holds the crates.
+- Machine: Apple M1 Pro, Metal 3. eframe's default renderer (glow) works.
 
-## GPUI crate selection
-
-There is no plain `gpui` crate on crates.io worth using (0.1.0/0.2.x are ancient/yanked).
-The maintained repackaging is:
+## Toolkit
 
 ```toml
-gpui = { package = "gpui-pre", version = "0.3.11" }
+egui = "0.31"
+eframe = "0.31"
 ```
 
-`gpui-pre` 0.3.11 is a snapshot of Zed's GPUI with `gpui-macros`, `gpui-platform`,
-`gpui-apple`/`gpui-macos`, `gpui-wgpu` split into sibling crates.
+- Only `apps/pro100r` depends on `eframe`; `pro100r-ui` depends on `egui` only,
+  so the components can be driven by any `egui::Context` (headless tests do
+  exactly that).
+- `eframe::run_native` with `NativeOptions { viewport: ViewportBuilder::default()
+  .with_inner_size([1280.0, 860.0]) }` opens the window. The app implements
+  `eframe::App::update(&mut self, ctx, _frame)` and forwards to the UI.
+- Cyrillic renders with the default fonts: the startup screen and the status
+  messages are in Russian and showed correctly on screen.
 
-## Metal Toolchain problem and the fix
+## Facts that changed the design
 
-`gpui-pre-apple`'s build script compiles `src/shaders.metal` with Apple's `metal` compiler.
-On this machine:
+- **An `egui::Area` paints from the frame after it is first laid out.** The
+  dockers are painted inside one full-window `CentralPanel` (not as areas), so
+  this only affects the menu dropdown and modals. A harness that reads the first
+  frame sees no dialog; the test support module paints two frames before
+  asserting.
+- **egui's double-click detection is time-only.** Two releases within 0.3 s are
+  a double-click regardless of position, and three within 0.6 s are a triple
+  click. The viewport therefore keeps its own position-aware detection (8 px,
+  350 ms); without it, two quick clicks on different panels opened the
+  PropertyManager. Tests that click twice on purpose wait 0.8 s first, so the
+  pair is not counted as a triple click.
+- **Input state needs `RawInput.modifiers`.** Setting modifiers only on the
+  pointer events is not enough: `ctx.input(|i| i.modifiers)` reads the per-frame
+  state. The headless harness sets it before every frame.
+- **Clicks need a hover frame first.** A pointer that moves and presses in the
+  same frame is not yet over the widget: interaction is resolved from the
+  rectangles registered by the previous frame. The harness always paints a
+  pointer-move frame before the press.
+- **The wheel must be gated by the dockers' rectangles.** The viewport owns the
+  whole window; a scroll over a docker only avoids the scene because the shell
+  passes the docker rectangles and the viewport ignores input inside them.
 
-```
-error: cannot execute tool 'metal' due to missing Metal Toolchain;
-use: xcodebuild -downloadComponent MetalToolchain
-```
+## Screenshots
 
-The Metal Toolchain component is **not installed** and cannot be installed:
-`xcodebuild -downloadComponent MetalToolchain` fails with "Failed fetching catalog",
-and the direct `.pkg` download redirects to an Apple Developer login (HTTP 302 → idmsa).
+`ViewportCommand::Screenshot` gives the exact window framebuffer:
+`ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()))`,
+then read `egui::Event::Screenshot { image, .. }` from `ctx.input` and save it.
+`apps/pro100r/examples/editor_preview.rs` does this when `PRO100R_SHOT` is set
+(it uses the `image` crate as a dev-dependency to encode the PNG). This is more
+reliable than `screencapture`, which captures whatever window is on top and was
+blocked by window-activation permissions on this machine.
 
-**Fix:** enable the `runtime_shaders` feature. The build script then emits a stitched
-`.metal` source file instead of invoking `metal`, and the renderer compiles the shaders
-at runtime via `MTLDevice::newLibraryWithSource`. No Metal Toolchain needed.
+## Headless testing
 
-This requires enabling `runtime_shaders` on the **platform** crate, which forwards it to
-`gpui_macos`/`gpui_ios`:
-
-```toml
-gpui_platform = { package = "gpui-pre-platform", version = "0.3.11", default-features = false, features = ["runtime_shaders"] }
-```
-
-Verified: builds clean, window opens, content renders (a red background with a green
-child square was visually confirmed on screen).
-
-## wgpu is not an option on macOS in this crate family
-
-`gpui-pre-wgpu` is a real, cross-platform wgpu renderer (wgpu 30, works over Metal/Vulkan/
-GL, has `WgpuHeadlessRenderer` and `new_from_surface`). But `gpui-pre-platform` only wires
-it in for Linux:
-
-```toml
-[target.'cfg(target_os = "linux")'.dependencies.gpui_wgpu]
-```
-
-On macOS the platform crate depends on `gpui-pre-macos` (Metal). So enabling wgpu on macOS
-would mean replacing the windowing layer too, not just swapping the renderer. Not worth it:
-Metal already works via `runtime_shaders`.
-
-## API notes for this GPUI version
-
-- `Application::new()` is not the entry point; use `gpui_platform::application().run(|cx| ...)`.
-- `cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), .. }, |_w, cx| cx.new(|_| Root))`
-  — the root-view closure takes `(&mut Window, &mut App)` and returns an `Entity<V>`.
-  `WindowOptions` has `window_bounds`, **not** `bounds`.
-- `Render::render(&mut self, window: &mut Window, cx: &mut Context<Self>)`.
-- Style helpers: `size_full()` (not `size_ful()`), `px()`, `rgb()`, `div()`, `prelude::*`.
-
-## Headless testing works
-
-`TestAppContext` (needs `test-support` feature) provides GPUI visual tests with no display:
+The acceptance suite runs the real frame function into an `egui::Context` with
+`RawInput { screen_rect, time, modifiers, events }` and no window:
 
 ```rust
-#[gpui::test]
-fn renders_probe() {
-    let mut cx = TestAppContext::single();
-    let (_view, cx) = cx.add_window_view(|_w, _cx| Root);   // closure returns V, not Entity<V>
-    let quads = cx.update(|window, _app| window.painted_quads());
-    assert!(!quads.is_empty());
-}
+let input = RawInput {
+    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+    time: Some(time),
+    modifiers,
+    events,
+    ..Default::default()
+};
+ctx.run(input, |ctx| root.ui(ctx));
 ```
 
-`VisualTestContext::update(|&mut Window, &mut App| ..)` gives access to
-`window.painted_quads()` and `window.render_to_image()` (both `test-support` only).
-Verified: 2 quads painted for a background + child div.
+Widgets are addressed by the names they publish into
+`pro100r_ui::ui_kit::registry`; `Harness::click("ribbon-tab-Dev")` finds the
+rectangle, sends move → press → release across frames and asserts on the app
+state. No GPU, no display, no external test framework.
 
-This matters for the MVP: the spec says GPUI/3D interaction is verified by manual
-acceptance and excludes headless GPUI tests because "their rendering is not reliable
-enough". That is true for pixel-perfect snapshot comparison of a 3D scene, but
-**structural** assertions (does the toolbar exist, does clicking Add Panel arm it,
-does the status line show the conflict count) are reliable here and should be automated.
+## Previous toolkit
 
-## Capturing screenshots
-
-`screencapture` returns blank images for GPU-composited GPUI windows — the window is real
-and rendering (confirmed visually), but `screencapture -x -R <rect>` does not capture it.
-Do not treat a blank `screencapture` result as a rendering failure. Use
-`window.render_to_image()` in-process instead, or ask the user to look at the screen.
-
-## Working Cargo.toml
-
-```toml
-[dependencies]
-gpui = { package = "gpui-pre", version = "0.3.11", default-features = false, features = ["font-kit", "test-support"] }
-gpui_platform = { package = "gpui-pre-platform", version = "0.3.11", default-features = false, features = ["runtime_shaders"] }
-```
-
-Add `rust-toolchain.toml` with `channel = "1.98.1"`.
+The GPUI notes are kept in the git history and in
+`docs/research/2026-11-11-gpui-modal-hit-testing.md`. The pin needed
+`gpui_platform`'s `runtime_shaders` feature because the Metal Toolchain is not
+installable on this machine — one of the reasons for the migration (ADR-0009).

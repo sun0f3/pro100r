@@ -1,0 +1,9 @@
+[package]
+name = "pro100r-xtask"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Repository checks: crate layering, toolkit isolation, theme contract"
+
+[dependencies]
+serde_json = { workspace = true }

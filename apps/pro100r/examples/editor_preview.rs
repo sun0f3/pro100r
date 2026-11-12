@@ -1,0 +1,119 @@
+//! Opens the editor with a sample project — a development aid for looking at
+//! the workbench without clicking through the startup screen.
+//!
+//! ```text
+//! cargo run -p pro100r --example editor_preview
+//! ```
+//!
+//! Set `PRO100R_PREVIEW` to `settings`, `menu` or `fullscreen` to open that
+//! state, and `PRO100R_SHOT=<path.png>` to write one screenshot and quit — the
+//! image is exactly the window's framebuffer, so it does not depend on what is
+//! on top of the desktop.
+
+use std::path::PathBuf;
+
+use pro100r_core::document::{Project, Room};
+use pro100r_core::geometry::Vec3;
+use pro100r_core::scene::pick::ActiveSurface;
+use pro100r_engine::Engine;
+use pro100r_ui::app::shell::RootView;
+
+/// The sample project: a kitchen-sized room with a few panels on the floor.
+fn sample() -> RootView {
+    let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+    let mut root = RootView::new(Engine::new(Project::new("Кухня", room)));
+    for at in [
+        Vec3::new(1200.0, 900.0, 0.0),
+        Vec3::new(2400.0, 900.0, 0.0),
+        Vec3::new(1800.0, 2100.0, 0.0),
+    ] {
+        root.add_panel_at(ActiveSurface::Floor, at);
+    }
+    root.state.select_only(0);
+    // A visual switch for the preview: open a dialog or a menu to look at it.
+    match std::env::var("PRO100R_PREVIEW").as_deref() {
+        Ok("settings") => root.open_settings(),
+        Ok("menu") => root.state.open_menu = Some(0),
+        Ok("fullscreen") => root.toggle_fullscreen(),
+        _ => {}
+    }
+    root
+}
+
+struct App {
+    root: RootView,
+    shot: Option<PathBuf>,
+    frames: u32,
+    requested: bool,
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
+        pro100r_ui::ui_kit::style::apply(ctx);
+        self.root.ui(ctx);
+
+        let Some(shot) = &self.shot else {
+            return;
+        };
+        self.frames += 1;
+        // Let the window settle (fonts, layout, egui's area pass) before the
+        // shot: the first frames are not representative.
+        if self.frames == 12 && !self.requested {
+            self.requested = true;
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(Default::default()));
+        }
+        let size = ctx.input(|input| input.screen_rect.size());
+        let screenshot = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                eframe::egui::Event::Screenshot {
+                    viewport_id: _,
+                    image,
+                    ..
+                } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = screenshot {
+            let path = shot.clone();
+            let width = image.width() as u32;
+            let height = image.height() as u32;
+            let pixels: Vec<u8> = image
+                .pixels
+                .iter()
+                .flat_map(|pixel| pixel.to_array())
+                .collect();
+            match image::RgbaImage::from_raw(width, height, pixels) {
+                Some(buffer) => {
+                    if let Err(error) = buffer.save(&path) {
+                        eprintln!("cannot write {}: {error}", path.display());
+                    }
+                }
+                None => eprintln!("the screenshot buffer has an unexpected size"),
+            }
+            let _ = size;
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+        }
+    }
+}
+
+fn main() -> eframe::Result {
+    let shot = std::env::var("PRO100R_SHOT").ok().map(PathBuf::from);
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 860.0])
+            .with_title("pro100r — editor preview"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "pro100r — editor preview",
+        options,
+        Box::new(move |_cc| {
+            Ok(Box::new(App {
+                root: sample(),
+                shot: shot.clone(),
+                frames: 0,
+                requested: false,
+            }))
+        }),
+    )
+}

@@ -1,6 +1,15 @@
 # Modals own the pointer; paint order is not input order
 
-**Status:** accepted
+**Status:** accepted; the mechanism moved to `egui::Modal` in ADR-0009
+
+> The decision below was written for GPUI, which had no modal primitive. After
+> the migration to egui (ADR-0009) the decision stands and is simpler: a modal
+> is built on `ui_kit::frame::dialog`, which wraps `egui::Modal`. Its backdrop
+> blocks pointer input to everything behind it, and the shell also marks the
+> window blocked for the viewport's own gesture handling while a dialog is open,
+> so the scene cannot select a panel through the dialog. The regression test is
+> now `the_property_manager_owns_pointer_input` in
+> `crates/pro100r-ui/tests/app_ui.rs`. The GPUI reasoning is kept for context.
 
 GPUI has no modal primitive. A full-window overlay that merely paints above
 the Viewport does not take pointer input away from it: hit testing collects

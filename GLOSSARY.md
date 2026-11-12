@@ -165,22 +165,68 @@ contract is recorded in ADR-0006.
 
 _Avoid_: popup, overlay
 
-### MenuBar
+### Component
 
-The window's top bar: a home action that returns to the start screen and the name of the open project. The MenuBar belongs to the window, not to the scene, and is not a Docker. Not implemented yet.
+One named part of the workbench that owns a rectangle of the window and paints
+its content there: the Menu bar, the CommandManager, the FeatureManager, the
+heads-up view card, the Viewport, the Status bar, the PropertyManager and the
+file dialogs. A Component returns content; `ui_kit` owns the surface's chrome.
+The map is recorded in ADR-0009.
 
-### Toolbar
+_Avoid_: widget, panel, view
 
-The horizontal Docker at the top of the Viewport that holds the main tools. It has
-two tabs: **Main** with the editing commands and **Dev** with developer scene
-settings, currently the Shadow toggle.
+### Menu bar
 
-### Browser
+The window's top row: File, Edit, View, Insert and Tools, plus the open
+project's name. Its menus are data from the command table. The Menu bar belongs
+to the window and is a Docker, not a Modal.
 
-The Docker that shows the project's structure — the room and its panels. Not implemented yet.
+### CommandManager
 
-### Status line
+The ribbon under the Menu bar: tabs of command groups. **Main** holds the
+editing commands (Panels, Edit, Move, View, Modes); **Dev** holds developer scene
+settings. The tab layout is data (`commands::RIBBON`); labels, shortcuts,
+enabled state and actions come from the command table.
+
+_Avoid_: Toolbar, toolbar tab
+
+### Command
+
+One user action, identified by a stable string id, with a label, an optional
+shortcut, an enabled predicate and a checked state. The Menu bar, the
+CommandManager and the keyboard map all read the same command table, so a
+command is declared once and appears everywhere.
+
+### FeatureManager
+
+The Docker on the left that shows the project's structure: the project name, the
+Room's dimensions, and every Panel. It is a read-only view of the engine:
+clicking a row selects that Panel (Ctrl/Cmd-click extends the selection) and
+double-clicking opens the PropertyManager.
+
+_Avoid_: Browser, tree view, design tree
+
+### Heads-up view card
+
+The floating Docker in the top-right corner of the Viewport with the View
+orientation commands and Fit Room. It sits over the scene and does not change
+its projection.
+
+### PropertyManager
+
+The Modal that edits the selected Panel: Length, Width, Thickness with their
+dimension locks, the optional name, the material and the colour. The working
+copy is validated only on confirm; a rejected dimension keeps the Modal open and
+the Panel unchanged.
+
+### Status bar
 
 The Docker at the bottom of the Viewport that shows the current state: View, Collision mode, Conflict count, the multi-selection count, and the primary selected panel's name and centre coordinates in millimetres.
 
-_Avoid_: status bar
+_Avoid_: status line
+
+### Widget registry
+
+The per-frame table of widget names to painted rectangles that lets tests and
+components address a widget by name instead of by pixel. Every named widget
+publishes itself there each frame.

@@ -1,0 +1,668 @@
+//! The editor's acceptance tests, driven headlessly through egui.
+//!
+//! The harness paints the real frame; the assertions are about what the user
+//! can see and do, addressed by component name. They cover the decisions in
+//! the ADRs: the scene fills the window and the dockers hang over it
+//! (ADR-0001), the camera fits the free area (ADR-0002/0003), a modal owns the
+//! pointer (ADR-0006), and keyboard nudges scale (ADR-0007).
+
+mod support;
+
+use egui::{Key, Modifiers, PointerButton, Pos2, Vec2};
+use pro100r_core::document::{Project, Room, View};
+use pro100r_core::geometry::Vec3;
+use pro100r_core::scene::describe::{SceneDescription, SceneOptions, ScenePrimitive};
+use pro100r_core::scene::pick::ActiveSurface;
+use pro100r_core::theme::Tokens;
+use pro100r_engine::Engine;
+use pro100r_ui::app::shell::RootView;
+use pro100r_ui::app::ToolbarTab;
+use support::{EditorHarness, SCREEN};
+
+fn engine() -> Engine {
+    Engine::new(Project::new(
+        "Test",
+        Room::new(4000.0, 3000.0, 2500.0).unwrap(),
+    ))
+}
+
+fn harness() -> EditorHarness {
+    EditorHarness::new(RootView::new(engine()))
+}
+
+/// A harness with one panel placed on the floor, selected.
+fn harness_with_panel() -> EditorHarness {
+    let mut root = RootView::new(engine());
+    root.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+        .expect("the panel must be placed");
+    EditorHarness::new(root)
+}
+
+/// The window position of a world point, projected through the camera.
+fn screen_of(harness: &EditorHarness, world: Vec3) -> Pos2 {
+    let canvas = harness.app.canvas;
+    let size = (canvas.width() as f64, canvas.height() as f64);
+    let (x, y) = harness
+        .app
+        .state
+        .camera
+        .project(world, size)
+        .expect("the point must be visible");
+    canvas.min + Vec2::new(x as f32, y as f32)
+}
+
+#[test]
+fn the_application_paints_something() {
+    let h = harness();
+    assert!(
+        !h.last().shapes.is_empty(),
+        "the application must paint something"
+    );
+}
+
+#[test]
+fn the_status_line_shows_the_view_and_collision_mode() {
+    let h = harness();
+    let text = h.app.status_text();
+    assert!(text.contains("Perspective"), "status text was {text:?}");
+    assert!(text.contains("Basic"), "status text was {text:?}");
+}
+
+/// The scene owns the whole window: the dockers hang over it instead of taking
+/// rows out of it (ADR-0001).
+#[test]
+fn the_scene_area_fills_the_window() {
+    let h = harness();
+    let canvas = h.app.canvas;
+    assert_eq!(canvas.size(), SCREEN, "the scene must fill the window");
+    assert_eq!(canvas.min, Pos2::ZERO, "the scene starts at the origin");
+}
+
+/// The scene projects inside the measured viewport: if the canvas did not have
+/// a real size, every projected point would collapse onto one line and the
+/// scene would look black.
+#[test]
+fn the_scene_projects_inside_a_measured_viewport() {
+    let h = harness();
+    let size = (h.app.canvas.width() as f64, h.app.canvas.height() as f64);
+    assert!(
+        size.0 > 100.0 && size.1 > 100.0,
+        "the canvas must fill the viewport, not be {size:?}"
+    );
+    let mut options = SceneOptions::new(h.app.state.engine.view());
+    options.hover = h.app.hover;
+    let scene = SceneDescription::build(
+        h.app.state.engine.project(),
+        &h.app.state.camera,
+        &h.app.state.conflicts,
+        &options,
+    );
+    assert!(!scene.primitives.is_empty(), "the scene must not be empty");
+    let mut span_y = (f64::MAX, f64::MIN);
+    for primitive in &scene.primitives {
+        let corners = match primitive {
+            ScenePrimitive::Quad { corners, .. } => corners.to_vec(),
+            ScenePrimitive::Line { from, to, .. } => vec![*from, *to],
+        };
+        for corner in corners {
+            if let Some((_, y)) = h.app.state.camera.project(corner, size) {
+                span_y.0 = span_y.0.min(y);
+                span_y.1 = span_y.1.max(y);
+            }
+        }
+    }
+    assert!(
+        span_y.1 - span_y.0 > 100.0,
+        "the scene collapses onto one line (y span {:?}) and looks black",
+        span_y
+    );
+}
+
+/// The space around the Room is white, like the Room's own surfaces.
+#[test]
+fn the_space_around_the_room_is_white() {
+    let h = harness();
+    let space = pro100r_ui::ui_kit::rgb(Tokens::get().space);
+    let painted = h.painted_rects();
+    assert!(
+        painted
+            .iter()
+            .any(|(rect, colour)| rect.size() == SCREEN && *colour == space),
+        "the scene must paint the space colour over the whole window"
+    );
+}
+
+/// The dockers paint after the scene area, so no amount of zoom can put the
+/// scene on top of the app bar or the status bar.
+#[test]
+fn the_dockers_paint_over_the_scene_area() {
+    let h = harness();
+    let rects = h.painted_rects();
+    let space = pro100r_ui::ui_kit::rgb(Tokens::get().space);
+    let scene_index = rects
+        .iter()
+        .rposition(|(rect, colour)| rect.size() == SCREEN && *colour == space)
+        .expect("the scene area must paint a full-window background");
+    let tokens = Tokens::get();
+    let app_bar_is_painted_after = rects.iter().skip(scene_index + 1).any(|(rect, _)| {
+        (rect.size().x - SCREEN.x).abs() < 0.5
+            && (rect.size().y - tokens.app_bar_h).abs() < 0.5
+            && rect.min.y.abs() < 0.5
+    });
+    assert!(
+        app_bar_is_painted_after,
+        "the app bar must paint after the scene area"
+    );
+    let status_is_painted_after = rects.iter().skip(scene_index + 1).any(|(rect, _)| {
+        (rect.size().x - SCREEN.x).abs() < 0.5
+            && (rect.size().y - tokens.status_h).abs() < 0.5
+            && (rect.max.y - SCREEN.y).abs() < 0.5
+    });
+    assert!(
+        status_is_painted_after,
+        "the status bar must paint after the scene area"
+    );
+}
+
+/// The component map: every docked component of the workbench exists.
+#[test]
+fn every_component_of_the_workbench_is_painted() {
+    let h = harness();
+    for id in [
+        "app-bar",
+        "command-manager",
+        "feature-manager",
+        "heads-up",
+        "status-bar",
+        "viewport",
+    ] {
+        assert!(h.has(id), "the shell must paint {id}: {:?}", h.ids());
+    }
+    for id in [
+        "menubar-File",
+        "menubar-Edit",
+        "menubar-View",
+        "menubar-Insert",
+        "menubar-Tools",
+        "ribbon-tab-Main",
+        "ribbon-tab-Dev",
+        "hud-view.fit",
+    ] {
+        assert!(h.has(id), "the shell must paint {id}: {:?}", h.ids());
+    }
+}
+
+/// A click on the CommandManager reaches its buttons, even though the ribbon
+/// hangs over the scene: the docker owns the pointer over its own rectangle.
+#[test]
+fn a_click_on_the_command_manager_reaches_the_dev_tab() {
+    let mut h = harness();
+    assert_eq!(
+        h.app.state.toolbar_tab,
+        ToolbarTab::Main,
+        "Main starts active"
+    );
+    h.click("ribbon-tab-Dev");
+    assert_eq!(
+        h.app.state.toolbar_tab,
+        ToolbarTab::Dev,
+        "the Dev tab must receive the click"
+    );
+    assert!(!h.app.state.show_shadows, "shadows start off");
+    h.click("ribbon-display.shadows");
+    assert!(h.app.state.show_shadows, "the Dev tab's toggle must work");
+}
+
+/// A wheel over a docker must not reach the scene behind it.
+#[test]
+fn the_wheel_over_a_docker_does_not_zoom_the_scene() {
+    let mut h = harness();
+    let before = h.app.state.camera.distance;
+    // The ribbon's empty right-hand side: no button there, only the docker.
+    h.wheel_at(Pos2::new(SCREEN.x - 40.0, 70.0), 60.0);
+    assert_eq!(
+        before, h.app.state.camera.distance,
+        "the ribbon must swallow the wheel instead of zooming the scene"
+    );
+    // The same wheel over the scene does zoom, so the test would catch a
+    // regression where nothing is blocked at all.
+    h.wheel_at(Pos2::new(SCREEN.x / 2.0, SCREEN.y / 2.0), 60.0);
+    assert!(
+        (h.app.state.camera.distance - before).abs() > 1e-6,
+        "the scene must zoom when the wheel is over it"
+    );
+}
+
+/// A camera pan released over a docker ends there: the release never reaches
+/// the viewport, so the docker has to cancel the gesture.
+#[test]
+fn a_pan_released_over_a_docker_stops() {
+    let mut h = harness();
+    let start = Pos2::new(SCREEN.x / 2.0, SCREEN.y / 2.0);
+    let over_ribbon = Pos2::new(SCREEN.x / 2.0, 60.0);
+    h.press_at(start, PointerButton::Middle, Modifiers::NONE);
+    assert_eq!(h.app.interaction, pro100r_ui::app::viewport::Gesture::Pan);
+    for step in 1..=4 {
+        let t = step as f32 / 4.0;
+        let pos = start + (over_ribbon - start) * t;
+        h.run(vec![egui::Event::PointerMoved(pos)]);
+    }
+    h.release_at(over_ribbon, PointerButton::Middle, Modifiers::NONE);
+    assert_eq!(
+        h.app.interaction,
+        pro100r_ui::app::viewport::Gesture::None,
+        "the gesture must end when the pointer is released over a docker"
+    );
+}
+
+/// Fullscreen hides every docker: the scene takes the whole window.
+#[test]
+fn fullscreen_hides_the_dockers() {
+    let mut h = harness();
+    h.app.toggle_fullscreen();
+    h.frame();
+    for id in [
+        "app-bar",
+        "command-manager",
+        "status-bar",
+        "feature-manager",
+    ] {
+        assert!(!h.has(id), "{id} must be hidden in fullscreen");
+    }
+    assert!(h.has("viewport"), "the scene stays");
+    assert_eq!(
+        h.app.insets(egui::Rect::from_min_size(Pos2::ZERO, SCREEN)),
+        pro100r_core::scene::camera::ViewInsets::default(),
+        "fullscreen leaves the whole window free"
+    );
+    h.app.toggle_fullscreen();
+    h.frame();
+    assert!(h.has("command-manager"), "the dockers come back");
+}
+
+/// The first measured frame fits the room inside the free area the dockers
+/// leave, so the model never hides under the chrome.
+#[test]
+fn the_first_measured_frame_fits_the_room_inside_the_free_area() {
+    let h = harness();
+    assert_room_inside_free_area(&h);
+}
+
+/// `Fit Room` keeps the room clear of the dockers.
+#[test]
+fn fit_room_frames_the_room_inside_the_free_area() {
+    let mut h = harness();
+    // Zoom far in, then fit.
+    h.wheel_at(Pos2::new(SCREEN.x / 2.0, SCREEN.y / 2.0), -900.0);
+    h.app.fit_room();
+    h.frames(40);
+    assert_room_inside_free_area(&h);
+}
+
+/// A standard view animates the camera and frames the room.
+#[test]
+fn switching_to_a_standard_view_frames_the_room_inside_the_free_area() {
+    let mut h = harness();
+    h.click("hud-view.top");
+    h.frames(40);
+    assert_eq!(h.app.state.engine.view(), View::Top);
+    assert_room_inside_free_area(&h);
+}
+
+/// Every corner of the room projects inside the free area between the
+/// dockers.
+fn assert_room_inside_free_area(h: &EditorHarness) {
+    let insets = h.app.insets(egui::Rect::from_min_size(Pos2::ZERO, SCREEN));
+    let free = insets.free_size((SCREEN.x as f64, SCREEN.y as f64));
+    let room = h.app.state.engine.project().room;
+    let max = room.bounds().max;
+    for corner in [
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(max.x, max.y, max.z),
+        Vec3::new(max.x, 0.0, 0.0),
+        Vec3::new(0.0, max.y, max.z),
+    ] {
+        let (_, y) = h
+            .app
+            .state
+            .camera
+            .project(corner, (SCREEN.x as f64, SCREEN.y as f64))
+            .unwrap_or_else(|| panic!("corner {corner:?} must be visible"));
+        assert!(
+            y >= insets.top - 1.0,
+            "corner {corner:?} hides under the top chrome at y={y}"
+        );
+        assert!(
+            y <= insets.top + free.1 + 1.0,
+            "corner {corner:?} hides under the bottom chrome at y={y}"
+        );
+    }
+}
+
+/// A click on a panel in the scene selects it, and a click on empty space
+/// clears the selection.
+#[test]
+fn a_click_on_a_panel_selects_it_and_empty_space_clears_it() {
+    let mut h = harness_with_panel();
+    h.app.state.clear_selection();
+    h.frame();
+    let centre = h.app.state.engine.panel(0).unwrap().aabb().center();
+    let pos = screen_of(&h, centre);
+    h.click_at(pos);
+    assert_eq!(
+        h.app.state.selected,
+        Some(0),
+        "the click must select the panel"
+    );
+
+    // The bottom-left corner of the scene is behind the FeatureManager, so use
+    // empty space on the right of the scene instead.
+    h.click_at(Pos2::new(SCREEN.x - 40.0, SCREEN.y - 60.0));
+    assert_eq!(
+        h.app.state.selected, None,
+        "empty space clears the selection"
+    );
+}
+
+/// A Shift+click adds a panel to the multi-selection.
+#[test]
+fn shift_click_builds_a_multi_selection() {
+    let mut h = harness_with_panel();
+    h.app
+        .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1200.0, 0.0))
+        .expect("a second panel must be placed");
+    h.frame();
+    let first = h.app.state.engine.panel(0).unwrap().aabb().center();
+    let first = screen_of(&h, first);
+    h.click_at(first);
+    assert_eq!(h.app.state.selection_count(), 1);
+
+    let second = h.app.state.engine.panel(1).unwrap().aabb().center();
+    let second = screen_of(&h, second);
+    h.click_at_with(second, Modifiers::SHIFT);
+    assert_eq!(
+        h.app.state.selection_count(),
+        2,
+        "Shift+click must extend the selection"
+    );
+    assert_eq!(h.app.state.selected, Some(1), "the last click is primary");
+}
+
+/// The align card appears only for a multi-selection, and aligning moves the
+/// other selected panels to the primary panel's face.
+#[test]
+fn the_align_card_appears_only_for_a_multi_selection() {
+    let mut h = harness_with_panel();
+    assert!(!h.has("align-bottom"), "no align card for a single panel");
+
+    h.app
+        .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1200.0, 0.0))
+        .expect("a second panel must be placed");
+    let mut raised = h.app.state.engine.panel(1).unwrap().clone();
+    raised.position.z = 300.0;
+    h.app
+        .state
+        .engine
+        .replace_panel(1, raised, pro100r_engine::EditKind::Properties);
+    h.app.state.select_only(0);
+    h.app.state.toggle_selection(1);
+    h.frame();
+
+    assert!(h.has("align-bottom"), "the align card must appear");
+    h.click("align-bottom");
+    let primary_bottom = h.app.state.engine.panel(1).unwrap().aabb().min.z;
+    assert_eq!(
+        h.app.state.engine.panel(0).unwrap().aabb().min.z,
+        primary_bottom,
+        "Align Bottom must line the other panel up with the primary"
+    );
+}
+
+/// Double-clicking a panel opens the PropertyManager; typing a dimension and
+/// confirming applies it to the panel.
+#[test]
+fn typing_in_the_property_manager_edits_the_panel_dimension() {
+    let mut h = harness_with_panel();
+    h.app.open_settings();
+    h.frames(2);
+    assert!(h.has("settings-ok"), "the PropertyManager must be painted");
+    assert!(h.has("value-Length"), "the Length field must be painted");
+
+    h.replace_text("value-Length", "999");
+    h.click("settings-ok");
+    assert_eq!(
+        h.app.state.engine.panel(0).unwrap().length,
+        999.0,
+        "the typed dimension must be applied"
+    );
+}
+
+/// The PropertyManager has no dimension stepper buttons: values are typed.
+#[test]
+fn the_property_manager_has_no_dimension_stepper_buttons() {
+    let mut h = harness_with_panel();
+    h.app.open_settings();
+    h.frames(2);
+    let steppers: Vec<String> = h
+        .ids()
+        .into_iter()
+        .filter(|id| id.starts_with("step-"))
+        .collect();
+    assert!(
+        steppers.is_empty(),
+        "the PropertyManager must not paint dimension steppers, got {steppers:?}"
+    );
+}
+
+/// A modal owns the pointer: a click where a panel is drawn behind the dialog
+/// must not change the selection (ADR-0006).
+#[test]
+fn the_property_manager_owns_pointer_input() {
+    let mut h = harness_with_panel();
+    h.app.open_settings();
+    h.frames(2);
+    assert!(h.app.state.settings.is_some(), "the dialog must be open");
+    assert_eq!(h.app.state.selected, Some(0));
+    // A click on the scene behind the dialog (bottom right of the window,
+    // outside the card) must not select or clear anything.
+    h.click_at(Pos2::new(SCREEN.x - 40.0, SCREEN.y - 60.0));
+    assert_eq!(
+        h.app.state.selected,
+        Some(0),
+        "a click behind the modal must not reach the scene"
+    );
+}
+
+/// Dragging the selected panel moves it, and the move is one undoable edit.
+#[test]
+fn dragging_a_panel_moves_it() {
+    let mut h = harness_with_panel();
+    let centre = h.app.state.engine.panel(0).unwrap().aabb().center();
+    let from = screen_of(&h, centre);
+    h.click_at(from);
+    h.drag_from_to(from, from + Vec2::new(90.0, 0.0), PointerButton::Primary);
+    let moved = h.app.state.engine.panel(0).unwrap().aabb().center();
+    assert!(
+        (moved.x - centre.x).abs() > 1.0 || (moved.y - centre.y).abs() > 1.0,
+        "the drag must move the panel: {centre:?} -> {moved:?}"
+    );
+    assert!(h.app.state.engine.can_undo(), "the move must be undoable");
+}
+
+/// A panel drag released over a docker stops there instead of staying stuck.
+#[test]
+fn a_panel_drag_released_over_a_docker_stops() {
+    let mut h = harness_with_panel();
+    let centre = h.app.state.engine.panel(0).unwrap().aabb().center();
+    let from = screen_of(&h, centre);
+    h.click_at(from);
+    let over_ribbon = Pos2::new(SCREEN.x / 2.0, 60.0);
+    h.press_move(from, over_ribbon, PointerButton::Primary);
+    h.release_at(over_ribbon, PointerButton::Primary, Modifiers::NONE);
+    assert_eq!(
+        h.app.interaction,
+        pro100r_ui::app::viewport::Gesture::None,
+        "the drag must end when released over a docker"
+    );
+}
+
+/// A click on a docker does not reach the panel behind it: the selection is
+/// untouched even when a panel is painted under the ribbon.
+#[test]
+fn a_click_on_a_docker_does_not_reach_the_panel_behind_it() {
+    let mut h = harness_with_panel();
+    h.app.state.clear_selection();
+    h.frame();
+    // A click in the middle of the scene would select the panel; the same
+    // click on the ribbon must not.
+    h.click("ribbon-tab-Dev");
+    assert_eq!(
+        h.app.state.selected, None,
+        "the ribbon swallows the click instead of selecting a panel"
+    );
+}
+
+/// Dragging a side handle resizes exactly one dimension and keeps the opposite
+/// face fixed.
+#[test]
+fn dragging_a_side_handle_resizes_only_that_side() {
+    let mut h = harness_with_panel();
+    h.app.state.select_only(0);
+    h.frame();
+    let handle = h.app.resize_handles().into_iter().next().expect("a handle");
+    let (axis, sign) = handle.axes[0];
+    let before = h.app.state.engine.panel(0).unwrap().aabb();
+    let from = screen_of(&h, handle.position);
+    let ahead = handle.position + Vec3::ZERO.with_component(axis.index(), sign * 120.0);
+    let to = screen_of(&h, ahead);
+    h.click_at(screen_of(&h, before.center()));
+    h.drag_from_to(from, to, PointerButton::Primary);
+    let after = h.app.state.engine.panel(0).unwrap().aabb();
+    let changed = (after.size() - before.size()).length() > 1e-6;
+    assert!(changed, "the handle drag must resize the panel");
+    let sizes_before = before.size();
+    let sizes_after = after.size();
+    let changed_axes = [axis.index(), handle.normal.index()]
+        .into_iter()
+        .chain((0..3).filter(|i| *i != axis.index() && *i != handle.normal.index()))
+        .filter(|i| (sizes_before.component(*i) - sizes_after.component(*i)).abs() > 1e-6)
+        .count();
+    assert_eq!(
+        changed_axes, 1,
+        "a side handle resizes exactly one dimension"
+    );
+}
+
+/// The FeatureManager selects a panel by name; double-clicking opens the
+/// PropertyManager.
+#[test]
+fn the_feature_manager_selects_a_panel() {
+    let mut h = harness_with_panel();
+    h.app.state.clear_selection();
+    h.frame();
+    assert!(h.has("feature-panel-0"), "the tree must list the panel");
+    h.click("feature-panel-0");
+    assert_eq!(h.app.state.selected, Some(0), "the tree selects the panel");
+    // Let egui's click history expire, so the next two clicks are a
+    // double-click rather than a triple click (egui counts three clicks within
+    // 0.6 s as a triple).
+    h.wait(0.8);
+    h.double_click("feature-panel-0");
+    h.frames(2);
+    assert!(
+        h.app.state.settings.is_some(),
+        "double-clicking the tree opens the PropertyManager"
+    );
+}
+
+/// The command ribbon dispatches through the command table: Add Panel arms,
+/// Delete removes the selected panel.
+#[test]
+fn the_ribbon_dispatches_panel_commands() {
+    let mut h = harness();
+    h.click("ribbon-panel.add");
+    assert!(
+        h.app.state.arming_add_panel,
+        "the Add Panel command must arm placement"
+    );
+    h.click("ribbon-panel.add");
+    assert!(!h.app.state.arming_add_panel, "a second click disarms");
+
+    let mut h = harness_with_panel();
+    h.click("ribbon-edit.delete");
+    assert_eq!(h.app.state.engine.panels().len(), 0, "Delete must delete");
+    h.click("ribbon-edit.undo");
+    assert_eq!(
+        h.app.state.engine.panels().len(),
+        1,
+        "Undo must restore the panel"
+    );
+}
+
+/// Keyboard nudges follow the ladder: 1 mm bare, 10 mm with Shift, and
+/// Shift+Alt to the limit; Cmd combinations are shortcuts, not movements.
+#[test]
+fn keyboard_nudges_scale_with_shift_and_reach_the_limit_with_shift_alt() {
+    let mut h = harness_with_panel();
+    h.app.state.select_only(0);
+    h.frame();
+
+    let start = h.app.state.engine.panel(0).unwrap().position;
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    let fine = h.app.state.engine.panel(0).unwrap().position - start;
+    assert!(
+        (fine.length() - 1.0).abs() < 1e-6,
+        "a bare arrow moves one millimetre, moved {fine:?}"
+    );
+
+    h.app.state.clear_selection();
+    h.app.state.select_only(0);
+    h.app.undo();
+    h.frame();
+    let start = h.app.state.engine.panel(0).unwrap().position;
+    h.key(Key::ArrowRight, Modifiers::SHIFT);
+    let coarse = h.app.state.engine.panel(0).unwrap().position - start;
+    assert!(
+        (coarse.length() - 10.0).abs() < 1e-6,
+        "Shift makes the nudge ten millimetres, moved {coarse:?}"
+    );
+
+    let start = h.app.state.engine.panel(0).unwrap().position;
+    h.key(Key::ArrowRight, Modifiers::SHIFT | Modifiers::ALT);
+    let limit = h.app.state.engine.panel(0).unwrap().position - start;
+    assert!(
+        limit.length() > coarse.length() * 2.0,
+        "Shift+Alt travels to the limit, moved {limit:?}"
+    );
+}
+
+/// The File menu opens and Save As takes a name: the whole point of the data
+/// driven menu bar.
+#[test]
+fn the_file_menu_opens_and_save_as_takes_a_name() {
+    let dir = std::env::temp_dir().join("pro100r-egui-ui-files");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("PRO100R_DATA_DIR", &dir);
+
+    let mut h = harness();
+    h.click("menubar-File");
+    assert!(h.has("menu-file.save-as"), "the File menu must open");
+    h.click("menu-file.save-as");
+    assert!(
+        h.app.state.save_as.is_some(),
+        "Save As must open the dialog"
+    );
+    h.replace_text("save-as-field", "Кухня");
+    h.click("save-as-confirm");
+    assert_eq!(
+        h.app.state.engine.project().name,
+        "Кухня",
+        "Save As must rename the project"
+    );
+    assert!(h.app.state.save_as.is_none(), "the dialog must close");
+    assert!(pro100r_core::io::storage::project_path("Кухня").exists());
+
+    std::env::remove_var("PRO100R_DATA_DIR");
+    std::fs::remove_dir_all(&dir).ok();
+}

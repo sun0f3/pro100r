@@ -1,0 +1,379 @@
+//! The command table: every user action is data.
+//!
+//! A command has an id, a label, an optional shortcut, an enabled predicate
+//! over the app state and an action. The menu bar, the CommandManager ribbon
+//! and the keyboard map all read this table, so a command added here appears
+//! everywhere at once and no component owns a private list of buttons.
+//!
+//! The table lives in the UI on purpose: many commands are interactive
+//! (arming a placement, opening a dialog, animating the camera) and do not
+//! belong in the domain. The engine still owns every document mutation, and
+//! the UI reaches it only through `RootView`'s actions.
+
+use crate::app::shell::RootView;
+use crate::app::AppState;
+use pro100r_core::document::View;
+use pro100r_engine::movement::MoveDirection;
+
+/// A user action, identified by a stable string in menus and the registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CommandId {
+    FileNew,
+    FileOpen,
+    FileSave,
+    FileSaveAs,
+    EditUndo,
+    EditRedo,
+    EditDelete,
+    PanelAdd,
+    MoveForward,
+    MoveBackward,
+    MoveLeft,
+    MoveRight,
+    MoveUp,
+    MoveDown,
+    ViewPerspective,
+    ViewFront,
+    ViewRear,
+    ViewTop,
+    ViewBottom,
+    ViewFit,
+    ModeToggle,
+    ShadowsToggle,
+    FeatureManagerToggle,
+    Fullscreen,
+}
+
+/// The ribbon/menu grouping of a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    File,
+    Edit,
+    Panels,
+    Move,
+    View,
+    Modes,
+    Display,
+}
+
+impl CommandId {
+    /// Every command, in menu order.
+    pub const ALL: &'static [CommandId] = &[
+        CommandId::FileNew,
+        CommandId::FileOpen,
+        CommandId::FileSave,
+        CommandId::FileSaveAs,
+        CommandId::EditUndo,
+        CommandId::EditRedo,
+        CommandId::EditDelete,
+        CommandId::PanelAdd,
+        CommandId::MoveForward,
+        CommandId::MoveBackward,
+        CommandId::MoveLeft,
+        CommandId::MoveRight,
+        CommandId::MoveUp,
+        CommandId::MoveDown,
+        CommandId::ViewPerspective,
+        CommandId::ViewFront,
+        CommandId::ViewRear,
+        CommandId::ViewTop,
+        CommandId::ViewBottom,
+        CommandId::ViewFit,
+        CommandId::ModeToggle,
+        CommandId::ShadowsToggle,
+        CommandId::FeatureManagerToggle,
+        CommandId::Fullscreen,
+    ];
+
+    /// The stable id: used by the menu items, the ribbon widgets and tests.
+    pub fn id(self) -> &'static str {
+        match self {
+            CommandId::FileNew => "file.new",
+            CommandId::FileOpen => "file.open",
+            CommandId::FileSave => "file.save",
+            CommandId::FileSaveAs => "file.save-as",
+            CommandId::EditUndo => "edit.undo",
+            CommandId::EditRedo => "edit.redo",
+            CommandId::EditDelete => "edit.delete",
+            CommandId::PanelAdd => "panel.add",
+            CommandId::MoveForward => "panel.move-forward",
+            CommandId::MoveBackward => "panel.move-backward",
+            CommandId::MoveLeft => "panel.move-left",
+            CommandId::MoveRight => "panel.move-right",
+            CommandId::MoveUp => "panel.move-up",
+            CommandId::MoveDown => "panel.move-down",
+            CommandId::ViewPerspective => "view.perspective",
+            CommandId::ViewFront => "view.front",
+            CommandId::ViewRear => "view.rear",
+            CommandId::ViewTop => "view.top",
+            CommandId::ViewBottom => "view.bottom",
+            CommandId::ViewFit => "view.fit",
+            CommandId::ModeToggle => "mode.toggle",
+            CommandId::ShadowsToggle => "display.shadows",
+            CommandId::FeatureManagerToggle => "view.feature-manager",
+            CommandId::Fullscreen => "window.fullscreen",
+        }
+    }
+
+    /// The menu/ribbon label.
+    pub fn label(self) -> &'static str {
+        match self {
+            CommandId::FileNew => "New",
+            CommandId::FileOpen => "Open…",
+            CommandId::FileSave => "Save",
+            CommandId::FileSaveAs => "Save As…",
+            CommandId::EditUndo => "Undo",
+            CommandId::EditRedo => "Redo",
+            CommandId::EditDelete => "Delete Panel",
+            CommandId::PanelAdd => "Add Panel",
+            CommandId::MoveForward => "Forward",
+            CommandId::MoveBackward => "Back",
+            CommandId::MoveLeft => "Left",
+            CommandId::MoveRight => "Right",
+            CommandId::MoveUp => "Up",
+            CommandId::MoveDown => "Down",
+            CommandId::ViewPerspective => "Perspective",
+            CommandId::ViewFront => "Front",
+            CommandId::ViewRear => "Rear",
+            CommandId::ViewTop => "Top",
+            CommandId::ViewBottom => "Bottom",
+            CommandId::ViewFit => "Fit Room",
+            CommandId::ModeToggle => "Collision Mode",
+            CommandId::ShadowsToggle => "Shadows",
+            CommandId::FeatureManagerToggle => "FeatureManager",
+            CommandId::Fullscreen => "Fullscreen",
+        }
+    }
+
+    /// The default shortcut, for the menu hint and the keyboard map.
+    pub fn shortcut(self) -> Option<&'static str> {
+        match self {
+            CommandId::FileNew => Some("⌘N"),
+            CommandId::FileOpen => Some("⌘O"),
+            CommandId::FileSave => Some("⌘S"),
+            CommandId::FileSaveAs => Some("⇧⌘S"),
+            CommandId::EditUndo => Some("⌘Z"),
+            CommandId::EditRedo => Some("⇧⌘Z"),
+            CommandId::EditDelete => Some("⌫"),
+            CommandId::ModeToggle => Some("I"),
+            CommandId::Fullscreen => Some("F11"),
+            _ => None,
+        }
+    }
+
+    /// The command's group, for the ribbon.
+    pub fn group(self) -> Group {
+        match self {
+            CommandId::FileNew
+            | CommandId::FileOpen
+            | CommandId::FileSave
+            | CommandId::FileSaveAs => Group::File,
+            CommandId::EditUndo | CommandId::EditRedo | CommandId::EditDelete => Group::Edit,
+            CommandId::PanelAdd => Group::Panels,
+            CommandId::MoveForward
+            | CommandId::MoveBackward
+            | CommandId::MoveLeft
+            | CommandId::MoveRight
+            | CommandId::MoveUp
+            | CommandId::MoveDown => Group::Move,
+            CommandId::ViewPerspective
+            | CommandId::ViewFront
+            | CommandId::ViewRear
+            | CommandId::ViewTop
+            | CommandId::ViewBottom
+            | CommandId::ViewFit
+            | CommandId::FeatureManagerToggle => Group::View,
+            CommandId::ModeToggle => Group::Modes,
+            CommandId::ShadowsToggle | CommandId::Fullscreen => Group::Display,
+        }
+    }
+}
+
+/// Whether a command can run in `state`. A disabled command stays visible and
+/// explains itself through the menu's greyed row.
+pub fn enabled(command: CommandId, state: &AppState) -> bool {
+    match command {
+        CommandId::EditUndo => state.engine.can_undo(),
+        CommandId::EditRedo => state.engine.can_redo(),
+        CommandId::EditDelete
+        | CommandId::MoveForward
+        | CommandId::MoveBackward
+        | CommandId::MoveLeft
+        | CommandId::MoveRight
+        | CommandId::MoveUp
+        | CommandId::MoveDown => state.selected.is_some(),
+        _ => true,
+    }
+}
+
+/// Whether a toggle command's state is currently on.
+pub fn checked(command: CommandId, state: &AppState) -> bool {
+    match command {
+        CommandId::ModeToggle => {
+            state.engine.collision_mode() == pro100r_core::document::CollisionMode::Advanced
+        }
+        CommandId::ShadowsToggle => state.show_shadows,
+        CommandId::FeatureManagerToggle => state.show_feature_manager,
+        CommandId::Fullscreen => state.fullscreen,
+        CommandId::ViewPerspective => state.engine.view() == View::Perspective,
+        CommandId::ViewFront => state.engine.view() == View::Front,
+        CommandId::ViewRear => state.engine.view() == View::Rear,
+        CommandId::ViewTop => state.engine.view() == View::Top,
+        CommandId::ViewBottom => state.engine.view() == View::Bottom,
+        CommandId::PanelAdd => state.arming_add_panel,
+        _ => false,
+    }
+}
+
+/// Runs a command through the editor's actions.
+pub fn run(command: CommandId, root: &mut RootView) -> bool {
+    match command {
+        CommandId::FileNew => root.request_new(),
+        CommandId::FileOpen => root.begin_open(),
+        CommandId::FileSave => {
+            let _ = root.save();
+        }
+        CommandId::FileSaveAs => root.begin_save_as(),
+        CommandId::EditUndo => root.undo(),
+        CommandId::EditRedo => root.redo(),
+        CommandId::EditDelete => root.delete_selected(),
+        CommandId::PanelAdd => root.toggle_add_panel(),
+        CommandId::MoveForward => root.move_selected(MoveDirection::Forward),
+        CommandId::MoveBackward => root.move_selected(MoveDirection::Backward),
+        CommandId::MoveLeft => root.move_selected(MoveDirection::Left),
+        CommandId::MoveRight => root.move_selected(MoveDirection::Right),
+        CommandId::MoveUp => root.move_selected(MoveDirection::Up),
+        CommandId::MoveDown => root.move_selected(MoveDirection::Down),
+        CommandId::ViewPerspective => root.set_view(View::Perspective),
+        CommandId::ViewFront => root.set_view(View::Front),
+        CommandId::ViewRear => root.set_view(View::Rear),
+        CommandId::ViewTop => root.set_view(View::Top),
+        CommandId::ViewBottom => root.set_view(View::Bottom),
+        CommandId::ViewFit => root.fit_room(),
+        CommandId::ModeToggle => root.toggle_collision_mode(),
+        CommandId::ShadowsToggle => root.toggle_shadows(),
+        CommandId::FeatureManagerToggle => root.toggle_feature_manager(),
+        CommandId::Fullscreen => root.toggle_fullscreen(),
+    }
+    true
+}
+
+/// Finds a command by its stable id.
+pub fn find(id: &str) -> Option<CommandId> {
+    CommandId::ALL.iter().copied().find(|c| c.id() == id)
+}
+
+/// A ribbon group: commands shown side by side under one caption.
+pub struct RibbonGroup {
+    pub label: &'static str,
+    pub commands: &'static [CommandId],
+}
+
+/// A ribbon tab of the CommandManager.
+pub struct RibbonTab {
+    pub label: &'static str,
+    pub tab: crate::app::ToolbarTab,
+    pub groups: &'static [RibbonGroup],
+}
+
+/// The CommandManager's static layout. Commands are ids; their labels,
+/// enabled state and action come from this table.
+pub const RIBBON: &[RibbonTab] = &[
+    RibbonTab {
+        label: "Main",
+        tab: crate::app::ToolbarTab::Main,
+        groups: &[
+            RibbonGroup {
+                label: "Panels",
+                commands: &[CommandId::PanelAdd],
+            },
+            RibbonGroup {
+                label: "Edit",
+                commands: &[
+                    CommandId::EditDelete,
+                    CommandId::EditUndo,
+                    CommandId::EditRedo,
+                ],
+            },
+            RibbonGroup {
+                label: "Move",
+                commands: &[
+                    CommandId::MoveForward,
+                    CommandId::MoveBackward,
+                    CommandId::MoveLeft,
+                    CommandId::MoveRight,
+                    CommandId::MoveUp,
+                    CommandId::MoveDown,
+                ],
+            },
+            RibbonGroup {
+                label: "View",
+                commands: &[
+                    CommandId::ViewPerspective,
+                    CommandId::ViewFront,
+                    CommandId::ViewRear,
+                    CommandId::ViewTop,
+                    CommandId::ViewBottom,
+                    CommandId::ViewFit,
+                ],
+            },
+            RibbonGroup {
+                label: "Modes",
+                commands: &[CommandId::ModeToggle],
+            },
+        ],
+    },
+    RibbonTab {
+        label: "Dev",
+        tab: crate::app::ToolbarTab::Dev,
+        groups: &[RibbonGroup {
+            label: "Scene",
+            commands: &[CommandId::ShadowsToggle, CommandId::FeatureManagerToggle],
+        }],
+    },
+];
+
+/// The menu bar's menus, built from the command table.
+pub fn menus(state: &AppState) -> Vec<ui_kit_menu::Menu> {
+    use ui_kit_menu::Item;
+    let item = |command: CommandId| {
+        let mut row = Item::new(command.id(), command.label())
+            .enabled(enabled(command, state))
+            .checked(checked(command, state));
+        if let Some(shortcut) = command.shortcut() {
+            row = row.shortcut(shortcut);
+        }
+        row
+    };
+    vec![
+        ui_kit_menu::Menu::new("File")
+            .item(item(CommandId::FileNew))
+            .item(item(CommandId::FileOpen))
+            .separator()
+            .item(item(CommandId::FileSave))
+            .item(item(CommandId::FileSaveAs)),
+        ui_kit_menu::Menu::new("Edit")
+            .item(item(CommandId::EditUndo))
+            .item(item(CommandId::EditRedo))
+            .separator()
+            .item(item(CommandId::EditDelete)),
+        ui_kit_menu::Menu::new("View")
+            .item(item(CommandId::ViewPerspective))
+            .item(item(CommandId::ViewFront))
+            .item(item(CommandId::ViewRear))
+            .item(item(CommandId::ViewTop))
+            .item(item(CommandId::ViewBottom))
+            .separator()
+            .item(item(CommandId::ViewFit))
+            .item(item(CommandId::FeatureManagerToggle))
+            .separator()
+            .item(item(CommandId::Fullscreen)),
+        ui_kit_menu::Menu::new("Insert").item(item(CommandId::PanelAdd)),
+        ui_kit_menu::Menu::new("Tools")
+            .item(item(CommandId::ModeToggle))
+            .separator()
+            .item(item(CommandId::ShadowsToggle)),
+    ]
+}
+
+use crate::ui_kit::menu as ui_kit_menu;

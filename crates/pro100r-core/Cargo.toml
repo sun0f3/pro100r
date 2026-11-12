@@ -1,0 +1,9 @@
+[package]
+name = "pro100r-core"
+version.workspace = true
+edition.workspace = true
+description = "Domain model, geometry, scene description and project files for pro100r"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

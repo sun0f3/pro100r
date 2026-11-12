@@ -1,0 +1,8 @@
+[package]
+name = "pro100r-engine"
+version.workspace = true
+edition.workspace = true
+description = "Editing engine: undo history, collision-aware movement, panel commands"
+
+[dependencies]
+pro100r-core = { workspace = true }

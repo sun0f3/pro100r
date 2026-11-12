@@ -1,14 +1,16 @@
-[package]
-name = "pro100r"
+[workspace]
+members = ["crates/*", "apps/*", "xtask"]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
 
-[dependencies]
+[workspace.dependencies]
+pro100r-core = { path = "crates/pro100r-core" }
+pro100r-engine = { path = "crates/pro100r-engine" }
+pro100r-ui = { path = "crates/pro100r-ui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-gpui = { package = "gpui-pre", version = "0.3.11", default-features = false, features = ["font-kit", "test-support"] }
-# The `font-kit` feature must be enabled here too: gpui's own `font-kit`
-# feature is inert on macOS, while gpui-pre-platform forwards it to
-# gpui_macos/font-kit. Without it the macOS platform installs a
-# NoopTextSystem, so every label lays out but no glyph is ever painted.
-gpui_platform = { package = "gpui-pre-platform", version = "0.3.11", default-features = false, features = ["font-kit", "runtime_shaders"] }
+egui = "0.31"
+eframe = "0.31"
