@@ -103,9 +103,8 @@ fn a_rejected_room_size_keeps_the_form_open_with_an_error() {
         h.app.editor().is_none(),
         "an invalid room must not create a project"
     );
-    assert_eq!(screen(&h), StartupScreen::Create);
     assert_eq!(
-        h.app.screen(),
+        screen(&h),
         StartupScreen::Create,
         "the form stays open so the value can be corrected"
     );

@@ -41,14 +41,6 @@ pub struct SaveAsState {
     pub name: String,
 }
 
-/// A request from the editor to the shell that owns it, for actions that
-/// replace the editor rather than mutate it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShellRequest {
-    /// Show the startup screen's new-project form.
-    NewProject,
-}
-
 /// The root view's state. The authoritative field list for the editor shell.
 pub struct AppState {
     pub engine: Engine,

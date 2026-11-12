@@ -148,8 +148,7 @@ pub struct ViewportInput<'a> {
 
 /// Paints the scene and applies this frame's pointer input.
 pub fn show(root: &mut RootView, ui: &mut Ui, input: ViewportInput<'_>) {
-    let rect = input.rect;
-    let _ = rect;
+    let scene_rect = input.rect;
     let blocked = input.blocked;
     let modal_open = input.modal_open;
 
@@ -169,7 +168,9 @@ pub fn show(root: &mut RootView, ui: &mut Ui, input: ViewportInput<'_>) {
     let blocked_at = |pos: Pos2| modal_open || blocked.iter().any(|rect| rect.contains(pos));
 
     let ctx = ui.ctx().clone();
-    let (rect, _response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    let (rect, _response) = ui.allocate_exact_size(scene_rect.size(), Sense::click_and_drag());
+    // The scene owns the whole window: the dockers hang over it (ADR-0001).
+    debug_assert_eq!(rect.size(), scene_rect.size());
     registry::publish("viewport", rect);
     root.canvas = rect;
 

@@ -99,3 +99,6 @@ snapshot made us hand-build.
   SolidWorks' own.
 - `docs/agents/environment.md` records the empirical toolkit facts (area paint
   timing, screenshot capture, offline build).
+- The workbench as it renders on screen: `docs/screenshots/editor.png`,
+  `property-manager.png`, `file-menu.png` (captured from the framebuffer by
+  `examples/editor_preview.rs`).

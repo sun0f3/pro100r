@@ -42,7 +42,7 @@ the UI can be tested headlessly and the domain cannot reach the toolkit.
 
 ## Verification
 
-- `cargo test` — 236 tests: domain, engine, the ported state tests
+- `cargo test` — 238 tests: domain, engine, the ported state tests
   (`crates/pro100r-ui/src/app/shell.rs`), the headless acceptance suite
   (`crates/pro100r-ui/tests/app_ui.rs`), the startup and file flows, and the
   repository guards.
@@ -50,4 +50,4 @@ the UI can be tested headlessly and the domain cannot reach the toolkit.
 - `cargo run -p pro100r` — the window opens; the startup screen creates and
   opens projects.
 - `cargo run -p pro100r --example editor_preview` with `PRO100R_SHOT` — the
-  workbench framebuffer, used for the screenshots in the hand-off.
+  workbench framebuffer; `docs/screenshots/` holds the captured states.

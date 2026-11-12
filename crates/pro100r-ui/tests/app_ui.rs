@@ -666,3 +666,58 @@ fn the_file_menu_opens_and_save_as_takes_a_name() {
     std::env::remove_var("PRO100R_DATA_DIR");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Resizing a panel must not re-fit the camera: the user's zoom survives the
+/// gesture.
+#[test]
+fn a_resize_keeps_the_users_zoom() {
+    let mut h = harness_with_panel();
+    h.app.state.select_only(0);
+    h.frame();
+    // Zoom in, then resize: the camera distance must not change.
+    h.wheel_at(Pos2::new(SCREEN.x / 2.0, SCREEN.y / 2.0), -400.0);
+    let zoomed = h.app.state.camera.distance;
+    h.frames(2);
+
+    let handle = h.app.resize_handles().into_iter().next().expect("a handle");
+    let (axis, sign) = handle.axes[0];
+    let from = screen_of(&h, handle.position);
+    let to = screen_of(
+        &h,
+        handle.position + Vec3::ZERO.with_component(axis.index(), sign * 100.0),
+    );
+    let before = h.app.state.engine.panel(0).unwrap().clone();
+    h.drag_from_to(from, to, PointerButton::Primary);
+    let after = h.app.state.engine.panel(0).unwrap().clone();
+    assert!(
+        (after.length - before.length).abs() > 1e-6 || (after.width - before.width).abs() > 1e-6,
+        "the handle drag must resize the panel"
+    );
+    assert_eq!(
+        h.app.state.camera.distance, zoomed,
+        "a resize must keep the user's zoom"
+    );
+}
+
+/// The PropertyManager paints above the dockers: its card is painted after the
+/// ribbon, so a dialog can never be hidden by chrome.
+#[test]
+fn the_property_manager_paints_above_the_dockers() {
+    let mut h = harness_with_panel();
+    h.app.open_settings();
+    h.frames(2);
+    let dialog = h.rect("property-manager");
+    let ribbon = h.rect("command-manager");
+    let rects = h.painted_rects();
+    let index_of = |target: egui::Rect| {
+        rects.iter().rposition(|(rect, _)| {
+            rect.min.distance(target.min) < 1.0 && rect.max.distance(target.max) < 1.0
+        })
+    };
+    let dialog_index = index_of(dialog).expect("the dialog card must be painted");
+    let ribbon_index = index_of(ribbon).expect("the ribbon must be painted");
+    assert!(
+        dialog_index > ribbon_index,
+        "the dialog (at {dialog_index}) must paint after the ribbon (at {ribbon_index})"
+    );
+}

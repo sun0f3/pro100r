@@ -29,11 +29,6 @@ pub fn button(ui: &mut Ui, id: &str, label: &str, enabled: bool, active: bool) -
     response
 }
 
-/// A checked toggle: a button whose `active` state is the setting's value.
-pub fn toggle(ui: &mut Ui, id: &str, label: &str, on: bool, enabled: bool) -> Response {
-    button(ui, id, label, enabled, on)
-}
-
 /// A one-line text field bound to `buffer`.
 pub fn text_field(
     ui: &mut Ui,

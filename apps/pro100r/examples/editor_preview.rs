@@ -62,7 +62,6 @@ impl eframe::App for App {
             self.requested = true;
             ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(Default::default()));
         }
-        let size = ctx.input(|input| input.screen_rect.size());
         let screenshot = ctx.input(|input| {
             input.events.iter().find_map(|event| match event {
                 eframe::egui::Event::Screenshot {
@@ -90,7 +89,6 @@ impl eframe::App for App {
                 }
                 None => eprintln!("the screenshot buffer has an unexpected size"),
             }
-            let _ = size;
             ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
         }
     }
