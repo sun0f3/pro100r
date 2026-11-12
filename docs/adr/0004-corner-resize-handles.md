@@ -1,6 +1,6 @@
 # Corner resize handles on the camera-facing face
 
-**Status:** accepted
+**Status:** superseded by ADR-0008
 
 The selected panel exposes **four square corner handles** on its camera-facing face.
 Dragging a handle sets the dragged in-plane corner to the pointer's position on the

@@ -31,26 +31,26 @@ pub enum AlignSide {
     Top,
 }
 
-/// A corner resize handle on the selected panel's camera-facing face.
+/// A side resize handle on the selected panel's camera-facing face.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResizeHandle {
-    /// The handle's world position (a corner of the camera-facing face).
+    /// The handle's world position: the midpoint of the face's side.
     pub position: Vec3,
-    /// The diagonally opposite in-plane corner, which stays fixed while the
-    /// handle is dragged.
-    pub fixed: Vec3,
     /// The camera-facing face's normal axis. The handle never resizes it.
     pub normal: Axis,
-    /// The in-plane axes this handle resizes, each with its side sign:
+    /// The single in-plane axis this side handle resizes, with its side sign:
     /// `+1` when the handle is on the panel's max side, `-1` on its min side.
     pub axes: Vec<(Axis, f64)>,
 }
 
 impl ResizeHandle {
-    /// The four corner handles of `panel`'s camera-facing face, or an empty
-    /// list when both in-plane dimensions are locked. Handles exist even if
-    /// only one in-plane dimension is unlocked; dragging then changes only
-    /// that dimension.
+    /// The side handles of `panel`'s camera-facing face: one per unlocked
+    /// in-plane dimension and side, at the midpoint of that side. An empty
+    /// list when both in-plane dimensions are locked.
+    ///
+    /// Each handle resizes exactly one dimension: dragging it moves that side
+    /// while the opposite side stays fixed. The face-normal axis never
+    /// changes.
     pub fn for_panel(panel: &Panel, camera: &Camera) -> Vec<ResizeHandle> {
         let aabb = panel.aabb();
         let normal = nearest_face(&aabb, camera);
@@ -62,47 +62,30 @@ impl ResizeHandle {
         } else {
             aabb.min.component(normal_index)
         };
-        let other_face = if camera_on_max {
-            aabb.min.component(normal_index)
-        } else {
-            aabb.max.component(normal_index)
-        };
-        let in_plane = normal.other_two();
-        if in_plane.iter().all(|axis| panel_axis_locked(panel, *axis)) {
-            return Vec::new();
-        }
-        let mut handles = Vec::with_capacity(4);
-        for combo in 0..4u8 {
-            let mut position = aabb.center();
-            let mut fixed = aabb.center();
-            let mut axes = Vec::new();
-            for (i, axis) in in_plane.iter().enumerate() {
-                let axis_index = axis.index();
-                let at_max = (combo >> i) & 1 == 1;
-                let corner = if at_max {
-                    aabb.max.component(axis_index)
-                } else {
-                    aabb.min.component(axis_index)
-                };
-                let opposite = if at_max {
-                    aabb.min.component(axis_index)
-                } else {
-                    aabb.max.component(axis_index)
-                };
-                position = position.with_component(axis_index, corner);
-                fixed = fixed.with_component(axis_index, opposite);
-                if !panel_axis_locked(panel, *axis) {
-                    axes.push((*axis, if at_max { 1.0 } else { -1.0 }));
-                }
+        let mut handles = Vec::new();
+        for axis in normal.other_two() {
+            if panel_axis_locked(panel, axis) {
+                continue;
             }
-            position = position.with_component(normal_index, face_coord);
-            fixed = fixed.with_component(normal_index, other_face);
-            handles.push(ResizeHandle {
-                position,
-                fixed,
-                normal,
-                axes,
-            });
+            let axis_index = axis.index();
+            for (at_max, sign) in [(true, 1.0), (false, -1.0)] {
+                let side = if at_max {
+                    aabb.max.component(axis_index)
+                } else {
+                    aabb.min.component(axis_index)
+                };
+                // The other in-plane axis stays at the face's centre, so the
+                // handle sits in the middle of the side, not at a corner.
+                let position = aabb
+                    .center()
+                    .with_component(axis_index, side)
+                    .with_component(normal_index, face_coord);
+                handles.push(ResizeHandle {
+                    position,
+                    normal,
+                    axes: vec![(axis, sign)],
+                });
+            }
         }
         handles
     }
@@ -950,7 +933,7 @@ impl RootView {
         }
     }
 
-    /// The corner handles of the selected (primary) panel. Recomputed on
+    /// The side handles of the selected (primary) panel. Recomputed on
     /// every call — the camera is part of the input, so orbiting rebuilds
     /// them.
     pub fn resize_handles(&self) -> Vec<ResizeHandle> {
@@ -991,11 +974,12 @@ impl RootView {
         true
     }
 
-    /// Applies a corner-handle drag to the primary selected panel. `anchor`
+    /// Applies a side-handle drag to the primary selected panel. `anchor`
     /// is the panel at the start of the gesture, so every mouse move resolves
-    /// from the same state instead of compounding. Undoable as one Resize
-    /// command.
-    pub fn apply_corner_resize(
+    /// from the same state instead of compounding. Only the handle's own
+    /// dimension changes; the opposite side stays fixed. Undoable as one
+    /// Resize command.
+    pub fn apply_handle_resize(
         &mut self,
         anchor: &Panel,
         handle: &ResizeHandle,
@@ -1004,7 +988,7 @@ impl RootView {
         let Some(index) = self.state.selected else {
             return false;
         };
-        let Some(resized) = crate::engine::movement::resize_corner(
+        let Some(resized) = crate::engine::movement::resize_handle(
             anchor,
             index,
             self.state.engine.panels(),
@@ -1761,7 +1745,7 @@ mod tests {
             .unwrap();
         r.state.selected = Some(index);
         let handles = r.resize_handles();
-        assert_eq!(handles.len(), 4, "four corner handles are shown");
+        assert_eq!(handles.len(), 4, "four side handles are shown");
         assert!(
             !handles
                 .iter()
@@ -1822,33 +1806,58 @@ mod tests {
     }
 
     #[test]
-    fn dragging_a_corner_resizes_both_in_plane_dimensions() {
+    fn a_side_handle_sits_at_the_middle_of_its_side_and_resizes_one_dimension() {
         let mut r = root();
         let index = r
             .add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
             .unwrap();
         r.state.selected = Some(index);
         let panel = r.state.engine.panel(index).unwrap().clone();
+        let aabb = panel.aabb();
         let handles = r.resize_handles();
+        assert_eq!(handles.len(), 4, "two sides per unlocked in-plane axis");
+        for handle in &handles {
+            assert_eq!(handle.axes.len(), 1, "a side handle resizes one axis");
+            let (axis, sign) = handle.axes[0];
+            match axis {
+                Axis::X => {
+                    assert_eq!(handle.position.y, aabb.center().y, "midpoint of the side");
+                    assert_eq!(
+                        handle.position.x,
+                        if sign > 0.0 { aabb.max.x } else { aabb.min.x }
+                    );
+                }
+                Axis::Y => {
+                    assert_eq!(handle.position.x, aabb.center().x, "midpoint of the side");
+                    assert_eq!(
+                        handle.position.y,
+                        if sign > 0.0 { aabb.max.y } else { aabb.min.y }
+                    );
+                }
+                Axis::Z => panic!("the face normal must never be resizable"),
+            }
+        }
+
+        // Drag only the +X side outward: length grows, width and Y stay put.
         let handle = handles
             .iter()
-            .find(|handle| handle.axes.len() == 2)
-            .expect("a corner with both axes unlocked")
+            .find(|handle| handle.axes == vec![(Axis::X, 1.0)])
+            .expect("the max-X side handle")
             .clone();
         let mut target = handle.position;
-        for (axis, sign) in &handle.axes {
-            let index = axis.index();
-            target = target.with_component(index, target.component(index) + sign * 100.0);
-        }
-        assert!(r.apply_corner_resize(&panel, &handle, target));
+        target.x += 100.0;
+        assert!(r.apply_handle_resize(&panel, &handle, target));
         let resized = r.state.engine.panel(index).unwrap();
         assert_eq!(resized.length, 700.0);
-        assert_eq!(resized.width, 500.0);
+        assert_eq!(resized.width, 400.0, "the other dimension must not change");
         assert_eq!(
-            resized.aabb().min.z,
-            panel.aabb().min.z,
-            "the normal axis is unchanged"
+            resized.aabb().min.x,
+            aabb.min.x,
+            "the opposite side stays fixed"
         );
+        assert_eq!(resized.aabb().min.y, aabb.min.y);
+        assert_eq!(resized.aabb().max.y, aabb.max.y);
+        assert_eq!(resized.aabb().min.z, aabb.min.z);
     }
 
     #[test]

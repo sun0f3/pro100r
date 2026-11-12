@@ -70,10 +70,10 @@ move every other selected panel to the primary panel's bottom (`min Z`) or top
 
 ## Resize handle
 
-One of four square corner grips on the selected panel's camera-facing face.
-Dragging a handle moves that in-plane corner to the pointer while the diagonally
-opposite corner stays fixed. Locked dimensions are not resized. The decision is
-recorded in ADR-0004.
+One of four square grips at the midpoints of the sides of the selected panel's
+camera-facing face. Dragging a handle moves that one side to the pointer while the
+opposite side stays fixed, so a handle resizes exactly one dimension. A locked
+dimension has no handles. The decision is recorded in ADR-0008.
 
 ## Keyboard nudge
 

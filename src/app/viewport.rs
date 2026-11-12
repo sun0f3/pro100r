@@ -21,10 +21,10 @@ use gpui::{
 /// as a click rather than a drag, in pixels.
 const CLICK_SLOP: f64 = 3.0;
 
-/// How close the pointer must be to a corner handle, in pixels, to grab it.
+/// How close the pointer must be to a side handle, in pixels, to grab it.
 const HANDLE_HIT_RADIUS: f64 = 9.0;
 
-/// The painted size of a corner handle, in pixels.
+/// The painted size of a side handle, in pixels.
 const HANDLE_SIZE: f64 = 8.0;
 
 /// Radians of orbit per pixel of pointer motion.
@@ -59,7 +59,7 @@ pub enum Gesture {
         anchor_panel: Panel,
         anchor_hit: Vec3,
     },
-    /// A drag of a corner resize handle on the selected panel.
+    /// A drag of a side resize handle on the selected panel.
     Resize {
         index: usize,
         anchor_panel: Panel,
@@ -218,7 +218,7 @@ impl Viewport {
                         if let Some((local, size)) =
                             local_cursor(this.canvas_bounds.get(), event.position)
                         {
-                            apply_corner_drag(this, local, size, cx);
+                            apply_handle_drag(this, local, size, cx);
                         }
                     }
                     Gesture::None => update_hover(this, event.position, cx),
@@ -508,7 +508,7 @@ fn apply_drag(
     cx.notify();
 }
 
-/// The corner handle under the pointer, if any.
+/// The side handle under the pointer, if any.
 fn resize_handle_at(state: &AppState, local: (f64, f64), size: (f64, f64)) -> Option<ResizeHandle> {
     let index = state.selected?;
     let panel = state.engine.panel(index)?;
@@ -522,9 +522,9 @@ fn resize_handle_at(state: &AppState, local: (f64, f64), size: (f64, f64)) -> Op
         })
 }
 
-/// Applies a corner-handle drag: the pointer ray crosses the camera-facing
-/// face's plane, and the dragged corner follows that hit point.
-fn apply_corner_drag(
+/// Applies a side-handle drag: the pointer ray crosses the camera-facing
+/// face's plane, and the dragged side follows that hit point on its axis.
+fn apply_handle_drag(
     this: &mut RootView,
     local: (f64, f64),
     size: (f64, f64),
@@ -555,7 +555,7 @@ fn apply_corner_drag(
         return;
     }
     let target = origin + dir * t;
-    if this.apply_corner_resize(&anchor_panel, &handle, target) {
+    if this.apply_handle_resize(&anchor_panel, &handle, target) {
         this.hover = Some(index);
         cx.notify();
     }
@@ -657,7 +657,7 @@ fn paint_scene(
     paint_handles(handles, camera, size, origin, window);
 }
 
-/// Paints the corner resize handles as white squares with a black outline,
+/// Paints the side resize handles as white squares with a black outline,
 /// after the scene, so they are never hidden by a panel.
 fn paint_handles(
     handles: &[ResizeHandle],

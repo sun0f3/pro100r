@@ -755,9 +755,10 @@ fn typing_in_the_settings_dialog_edits_the_panel_dimension() {
     assert_eq!(length, 999.0, "OK must apply the typed dimension");
 }
 
-/// Dragging a corner handle resizes the panel along the two in-plane axes.
+/// Dragging a side handle resizes exactly one dimension: the dragged side
+/// moves, the opposite side and the other dimension stay fixed.
 #[gpui::test]
-fn dragging_a_corner_handle_resizes_the_panel() {
+fn dragging_a_side_handle_resizes_only_that_side() {
     let mut cx = TestAppContext::single();
     let (view, cx) = cx.add_window_view(|_w, _cx| RootView::new(engine()));
     // Let the first measured frame fit the camera before placing the panel.
@@ -790,10 +791,8 @@ fn dragging_a_corner_handle_resizes_the_panel() {
             .expect("the panel is visible");
         let handle = pro100r::app::root::ResizeHandle::for_panel(&panel, &v.state.camera)
             .into_iter()
-            .find(|handle| {
-                handle.axes.len() == 2 && handle.axes.iter().all(|(_, sign)| *sign > 0.0)
-            })
-            .expect("a max/max corner handle exists");
+            .find(|handle| handle.axes == vec![(pro100r::document::Axis::X, 1.0)])
+            .expect("the +X side handle exists");
         let grab = v
             .state
             .camera
@@ -802,7 +801,12 @@ fn dragging_a_corner_handle_resizes_the_panel() {
         let (dx, dy) = (grab.0 - centre.0, grab.1 - centre.1);
         let length = (dx * dx + dy * dy).sqrt().max(1.0);
         let outward = (grab.0 + dx / length * 40.0, grab.1 + dy / length * 40.0);
-        (index, grab, outward, (panel.length, panel.width))
+        (
+            index,
+            grab,
+            outward,
+            (panel.length, panel.width, panel.aabb().min.x),
+        )
     });
 
     cx.simulate_mouse_down(
@@ -823,11 +827,22 @@ fn dragging_a_corner_handle_resizes_the_panel() {
 
     let after = view.update(cx, |v, _cx| {
         let panel = v.state.engine.panel(index).expect("the panel exists");
-        (panel.length, panel.width)
+        (panel.length, panel.width, panel.aabb().min.x)
     });
     assert!(
-        after.0 > before.0 && after.1 > before.1,
-        "both in-plane dimensions must grow: {before:?} -> {after:?}"
+        after.0 > before.0,
+        "the dragged side must grow the length: {before:?} -> {after:?}"
+    );
+    assert_eq!(
+        after.1, before.1,
+        "the other dimension must not change: {before:?} -> {after:?}"
+    );
+    assert_eq!(
+        after.2,
+        view.update(cx, |v, _cx| {
+            v.state.engine.panel(index).unwrap().aabb().min.x
+        }),
+        "the opposite side stays fixed"
     );
 }
 

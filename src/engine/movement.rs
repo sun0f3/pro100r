@@ -277,16 +277,16 @@ pub fn resize_axis(
     Some(resized)
 }
 
-/// Resizes the panel from a corner handle.
+/// Resizes the panel from a side handle.
 ///
 /// `axes` are the handle's in-plane axes and side signs (`+1` when the handle
-/// sits on the panel's max side, `-1` for the min side). `target` is the
-/// dragged corner in room coordinates; the diagonally opposite in-plane corner
-/// stays fixed. Locked dimensions and the face-normal axis are ignored. In
-/// Basic mode a growth stops at the room wall or a neighbour, exactly like
-/// [`resize_axis`].
+/// sits on the panel's max side, `-1` for the min side); a side handle passes
+/// exactly one axis. `target` is the dragged point in room coordinates; the
+/// opposite side stays fixed. Locked dimensions and the face-normal axis are
+/// ignored. In Basic mode a growth stops at the room wall or a neighbour,
+/// exactly like [`resize_axis`].
 #[allow(clippy::too_many_arguments)]
-pub fn resize_corner(
+pub fn resize_handle(
     panel: &Panel,
     index: usize,
     panels: &[Panel],
@@ -429,7 +429,7 @@ mod tests {
         let panels = vec![panel.clone()];
         // The max/max corner of a 600 × 400 panel is (600, 400); drag it to
         // (800, 600). The min/min corner (0, 0) must stay fixed.
-        let resized = resize_corner(
+        let resized = resize_handle(
             &panel,
             0,
             &panels,
@@ -447,12 +447,12 @@ mod tests {
     }
 
     #[test]
-    fn a_corner_drag_on_the_min_side_keeps_the_max_corner_fixed() {
+    fn a_handle_drag_on_the_min_side_keeps_the_max_side_fixed() {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let panel = Panel::new(Vec3::new(1000.0, 200.0, 500.0), Orientation::LengthAlongX);
         let panels = vec![panel.clone()];
-        // min X = 700, max X = 1300; drag the min corner to 500.
-        let resized = resize_corner(
+        // min X = 700, max X = 1300; drag the min side to 500.
+        let resized = resize_handle(
             &panel,
             0,
             &panels,
@@ -465,17 +465,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resized.length, 800.0);
-        assert_eq!(resized.aabb().max.x, 1300.0, "the max corner stays fixed");
+        assert_eq!(resized.aabb().max.x, 1300.0, "the max side stays fixed");
         assert_eq!(resized.position.x, 900.0);
     }
 
     #[test]
-    fn a_locked_dimension_is_not_resized_by_a_corner_drag() {
+    fn a_locked_dimension_is_not_resized_by_a_handle_drag() {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let mut panel = Panel::new(Vec3::new(300.0, 200.0, 500.0), Orientation::LengthAlongX);
         panel.locks.width = true;
         let panels = vec![panel.clone()];
-        let resized = resize_corner(
+        let resized = resize_handle(
             &panel,
             0,
             &panels,
@@ -492,13 +492,13 @@ mod tests {
     }
 
     #[test]
-    fn a_corner_drag_stops_at_a_neighbour_in_basic_mode() {
+    fn a_handle_drag_stops_at_a_neighbour_in_basic_mode() {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let panel = Panel::new(Vec3::new(300.0, 200.0, 500.0), Orientation::LengthAlongX);
         // A neighbour whose min X is 1000 caps the growth at x = 1000.
         let neighbour = Panel::new(Vec3::new(1300.0, 200.0, 500.0), Orientation::LengthAlongX);
         let panels = vec![panel.clone(), neighbour];
-        let resized = resize_corner(
+        let resized = resize_handle(
             &panel,
             0,
             &panels,
