@@ -9,6 +9,7 @@ struct Uniforms {
     selection: vec4<f32>,
     selection_fill: vec4<f32>,
     viewport: vec4<f32>,
+    tile: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;

@@ -33,10 +33,14 @@ fn sample() -> RootView {
     // A second panel stacked on the first: their 600 x 400 mm faces meet, so
     // the contact patch is a large horizontal rectangle, visible through the
     // top panel (contacts draw with depth Always).
-    root.state.engine.add_panel(Panel::new(
-        Vec3::new(1400.0, 900.0, 24.0),
-        Orientation::LengthAlongX,
-    ));
+    let mut top = Panel::new(Vec3::new(1400.0, 900.0, 24.0), Orientation::LengthAlongX);
+    top.decor = pro100r_core::decor::WOOD;
+    root.state.engine.add_panel(top);
+    // A separate full panel shows the procedural wood decor away from the
+    // contact overlay.
+    let mut wood = Panel::new(Vec3::new(3200.0, 900.0, 8.0), Orientation::LengthAlongX);
+    wood.decor = pro100r_core::decor::WOOD;
+    root.state.engine.add_panel(wood);
     let room = root.state.engine.project().room;
     root.state.conflicts = EngineConflictReport::build(
         root.state.engine.panels(),

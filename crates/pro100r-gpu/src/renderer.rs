@@ -9,6 +9,7 @@
 use std::mem::size_of;
 
 use bytemuck::{Pod, Zeroable};
+use pro100r_core::decor;
 use pro100r_core::geometry::Vec3;
 use pro100r_core::scene::render::RenderScene;
 use wgpu::util::DeviceExt;
@@ -57,6 +58,7 @@ struct Uniforms {
     selection: [f32; 4],
     selection_fill: [f32; 4],
     viewport: [f32; 4],
+    tile: [f32; 4],
 }
 
 /// Pushing opaque faces away from the eye (reversed depth: smaller is farther).
@@ -133,6 +135,8 @@ pub struct Renderer {
 
     uniform: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    _decor_texture: wgpu::Texture,
+    decor_bind_group: wgpu::BindGroup,
     cube: wgpu::Buffer,
     room_buffer: DynamicBuffer,
     instance_buffer: DynamicBuffer,
@@ -190,9 +194,96 @@ impl Renderer {
                 resource: uniform.as_entire_binding(),
             }],
         });
+        let decor_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("pro100r-gpu decor"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let mips = decor::wood_mip_chain();
+        let decor_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("pro100r-gpu wood"),
+            size: wgpu::Extent3d {
+                width: mips[0].0,
+                height: mips[0].0,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mips.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (level, (side, data)) in mips.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &decor_texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 4),
+                    rows_per_image: Some(*side),
+                },
+                wgpu::Extent3d {
+                    width: *side,
+                    height: *side,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let decor_view = decor_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let decor_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("pro100r-gpu wood"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: 32.0,
+            compare: None,
+            anisotropy_clamp: 8,
+            border_color: None,
+        });
+        let decor_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pro100r-gpu decor"),
+            layout: &decor_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&decor_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&decor_sampler),
+                },
+            ],
+        });
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pro100r-gpu scene"),
-            bind_group_layouts: &[&uniform_bind_group_layout],
+            bind_group_layouts: &[&uniform_bind_group_layout, &decor_bind_group_layout],
             push_constant_ranges: &[],
         });
 
@@ -407,6 +498,8 @@ impl Renderer {
             samples,
             uniform,
             uniform_bind_group,
+            _decor_texture: decor_texture,
+            decor_bind_group,
             cube,
             room_buffer: DynamicBuffer::new(
                 &device,
@@ -494,6 +587,7 @@ impl Renderer {
             selection: scene.selection,
             selection_fill: selection_fill(scene.selection),
             viewport: [logical[0], logical[1], 0.0, 0.0],
+            tile: [decor::TILE_MM[0], decor::TILE_MM[1], 0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniforms));
@@ -617,6 +711,7 @@ impl Renderer {
             occlusion_query_set: None,
         });
         pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+        pass.set_bind_group(1, &self.decor_bind_group, &[]);
 
         if !room.is_empty() {
             pass.set_pipeline(&self.room_pipeline);

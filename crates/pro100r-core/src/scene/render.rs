@@ -150,7 +150,7 @@ impl RenderScene {
                 flags: u32::from(selected),
                 length_axis: panel.axis_for_length().index() as u8,
                 width_axis: panel.axis_for_width().index() as u8,
-                decor: 0,
+                decor: panel.decor,
             });
 
             let (edge_color, edge_width, edge_kind) = if selected {

@@ -117,7 +117,11 @@ mod tests {
     fn the_texture_is_opaque_rgba_of_the_expected_size() {
         let texture = wood_texture();
         assert_eq!(texture.len(), (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize);
-        assert!(texture.chunks_exact(4).all(|pixel| pixel[3] == 255));
+        assert!(texture
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255));
     }
 
     #[test]
