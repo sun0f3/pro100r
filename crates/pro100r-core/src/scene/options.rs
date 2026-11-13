@@ -21,6 +21,10 @@ pub struct SceneOptions {
     pub xray: bool,
     /// Which contact patches to highlight. Selected by default.
     pub contacts: ContactMode,
+    /// Panels temporarily hidden from the viewport. A hidden panel is not
+    /// drawn, not pickable and contributes no contacts. Presentation-only:
+    /// hiding never enters the document or the undo history.
+    pub hidden: Vec<usize>,
 }
 
 impl SceneOptions {
@@ -34,10 +38,16 @@ impl SceneOptions {
             shadows: false,
             xray: false,
             contacts: ContactMode::Selected,
+            hidden: Vec::new(),
         }
     }
 
     pub fn is_selected(&self, index: usize) -> bool {
         self.selection.contains(&index)
+    }
+
+    /// Whether the panel at `index` is temporarily hidden.
+    pub fn is_hidden(&self, index: usize) -> bool {
+        self.hidden.contains(&index)
     }
 }

@@ -134,6 +134,11 @@ impl RenderScene {
         let mut bounds = room_bounds;
 
         for (index, panel) in project.panels.iter().enumerate() {
+            // A hidden panel is not part of the viewport at all: no instance,
+            // no edges, no conflict volume and no shadow.
+            if options.is_hidden(index) {
+                continue;
+            }
             let aabb = panel.aabb();
             bounds = union(&bounds, &aabb);
             let selected = options.is_selected(index);
@@ -196,6 +201,9 @@ impl RenderScene {
 
         let contacts = contact_patches(project)
             .into_iter()
+            .filter(|patch| {
+                !options.is_hidden(patch.panels[0]) && !options.is_hidden(patch.panels[1])
+            })
             .filter(|patch| options.contacts.shows(patch, &options.selection))
             .map(|patch| ContactDraw {
                 corners: patch.corners(),
@@ -431,6 +439,54 @@ mod tests {
             .collect();
         assert!(!hovered.is_empty());
         assert!(hovered.iter().all(|line| line.width == 2.0));
+    }
+
+    #[test]
+    fn hidden_panels_are_left_out_of_the_scene() {
+        let mut project = project();
+        let mut second = project.panels[0].clone();
+        second.position.y += 700.0;
+        project.panels.push(second);
+        let mut options = SceneOptions::new(View::Perspective);
+        options.hidden = vec![0];
+        let scene = rendered(&project, &options);
+        assert_eq!(scene.panels.len(), 1, "only the visible panel is drawn");
+        assert_eq!(
+            scene.panels[0].center,
+            f32_vec(project.panels[1].aabb().center()),
+            "the remaining instance belongs to the visible panel"
+        );
+        assert!(
+            scene
+                .lines
+                .iter()
+                .filter(|line| line.kind == EdgeKind::Body)
+                .count()
+                < rendered(&project, &SceneOptions::new(View::Perspective))
+                    .lines
+                    .iter()
+                    .filter(|line| line.kind == EdgeKind::Body)
+                    .count(),
+            "a hidden panel draws no body edges"
+        );
+    }
+
+    #[test]
+    fn hidden_panels_contribute_no_contacts() {
+        let mut project = project();
+        let mut neighbour = project.panels[0].clone();
+        neighbour.position.x += 600.0;
+        project.panels.push(neighbour);
+
+        let mut all = SceneOptions::new(View::Perspective);
+        all.contacts = ContactMode::All;
+        assert_eq!(rendered(&project, &all).contacts.len(), 1);
+
+        all.hidden = vec![1];
+        assert!(
+            rendered(&project, &all).contacts.is_empty(),
+            "a contact touching a hidden panel is not drawn"
+        );
     }
 
     #[test]

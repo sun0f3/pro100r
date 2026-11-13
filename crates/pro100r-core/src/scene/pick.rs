@@ -260,9 +260,27 @@ pub fn pick_panel_hit(
     viewport: (f64, f64),
     cursor: (f64, f64),
 ) -> Option<PanelHit> {
+    pick_panel_hit_visible(panels, camera, viewport, cursor, &[])
+}
+
+/// The panel under `cursor`, ignoring the temporarily hidden panels.
+///
+/// A hidden panel is skipped entirely: the ray continues to whatever is
+/// behind it, so clicking where a hidden panel used to be selects the panel
+/// behind it or nothing at all.
+pub fn pick_panel_hit_visible(
+    panels: &[Panel],
+    camera: &Camera,
+    viewport: (f64, f64),
+    cursor: (f64, f64),
+    hidden: &[usize],
+) -> Option<PanelHit> {
     let (origin, dir) = camera.unproject(cursor, viewport)?;
     let mut best: Option<PanelHit> = None;
     for (index, panel) in panels.iter().enumerate() {
+        if hidden.contains(&index) {
+            continue;
+        }
         let Some(t) = ray_aabb(origin, dir, &panel.aabb()) else {
             continue;
         };
@@ -429,6 +447,44 @@ mod tests {
         let camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
         let panel = Panel::new(Vec3::new(2000.0, 1500.0, 1000.0), Orientation::LengthAlongX);
         assert!(pick_panel_hit(&[panel], &camera, VIEWPORT, (0.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn hidden_panels_are_not_picked() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        let panel = Panel::new(Vec3::new(2000.0, 1500.0, 1000.0), Orientation::LengthAlongX);
+        let screen = camera
+            .project(Vec3::new(2000.0, 1500.0, 1000.0), VIEWPORT)
+            .unwrap();
+        assert!(pick_panel_hit_visible(
+            std::slice::from_ref(&panel),
+            &camera,
+            VIEWPORT,
+            screen,
+            &[0]
+        )
+        .is_none());
+        assert_eq!(
+            pick_panel_hit_visible(&[panel], &camera, VIEWPORT, screen, &[])
+                .unwrap()
+                .index,
+            0,
+            "the visible panel is still picked"
+        );
+    }
+
+    #[test]
+    fn hiding_the_near_panel_picks_the_one_behind_it() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Front, &room, VIEWPORT);
+        let far = Panel::new(Vec3::new(2000.0, 2500.0, 1000.0), Orientation::LengthAlongX);
+        let near = Panel::new(Vec3::new(2000.0, 1000.0, 1000.0), Orientation::LengthAlongX);
+        let screen = camera
+            .project(Vec3::new(2000.0, 1000.0, 1000.0), VIEWPORT)
+            .unwrap();
+        let hit = pick_panel_hit_visible(&[far, near], &camera, VIEWPORT, screen, &[1]).unwrap();
+        assert_eq!(hit.index, 0, "the ray must reach the visible panel behind");
     }
 
     #[test]
