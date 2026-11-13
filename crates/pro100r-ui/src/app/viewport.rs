@@ -157,6 +157,7 @@ pub fn show(root: &mut RootView, ui: &mut Ui, input: ViewportInput<'_>) {
     options.selection = root.state.selected_indices();
     options.hover = root.hover;
     options.shadows = root.state.show_shadows;
+    options.contacts = root.state.contact_mode;
     let camera = root.state.camera;
     let handles = root.resize_handles();
 

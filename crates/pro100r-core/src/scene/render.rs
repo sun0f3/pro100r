@@ -9,7 +9,7 @@ use crate::collision::EngineConflictReport;
 use crate::document::{Panel, Project, View};
 use crate::geometry::{Aabb, Vec3};
 use crate::scene::camera::Camera;
-use crate::scene::contact::{contact_patches, ContactMode};
+use crate::scene::contact::contact_patches;
 use crate::scene::describe::{
     axis_triad, conflict_region, shadow_quad, surface_grid, surface_quad, visible_box_edges,
     SceneOptions, ScenePrimitive,
@@ -199,13 +199,7 @@ impl RenderScene {
 
         let contacts = contact_patches(project)
             .into_iter()
-            .filter(|patch| match options.contacts {
-                ContactMode::Off => false,
-                ContactMode::All => true,
-                ContactMode::Selected => {
-                    patch.panels.iter().any(|index| options.is_selected(*index))
-                }
-            })
+            .filter(|patch| options.contacts.shows(patch, &options.selection))
             .map(|patch| ContactDraw {
                 corners: patch.corners(),
                 fill: rgba(scene::CONTACT),
@@ -330,6 +324,7 @@ fn union(a: &Aabb, b: &Aabb) -> Aabb {
 mod tests {
     use super::*;
     use crate::document::{Orientation, Panel, Room};
+    use crate::scene::contact::ContactMode;
 
     fn project() -> Project {
         let mut project = Project::new("GPU", Room::new(4000.0, 3000.0, 2500.0).unwrap());

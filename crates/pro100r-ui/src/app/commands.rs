@@ -13,6 +13,7 @@
 use crate::app::shell::RootView;
 use crate::app::AppState;
 use pro100r_core::document::View;
+use pro100r_core::scene::ContactMode;
 use pro100r_engine::movement::MoveDirection;
 
 /// A user action, identified by a stable string in menus and the registry.
@@ -40,6 +41,9 @@ pub enum CommandId {
     ViewFit,
     ModeToggle,
     ShadowsToggle,
+    ContactsSelected,
+    ContactsAll,
+    ContactsOff,
     FeatureManagerToggle,
     Fullscreen,
 }
@@ -54,6 +58,7 @@ pub enum Group {
     View,
     Modes,
     Display,
+    Contacts,
 }
 
 impl CommandId {
@@ -81,6 +86,9 @@ impl CommandId {
         CommandId::ViewFit,
         CommandId::ModeToggle,
         CommandId::ShadowsToggle,
+        CommandId::ContactsSelected,
+        CommandId::ContactsAll,
+        CommandId::ContactsOff,
         CommandId::FeatureManagerToggle,
         CommandId::Fullscreen,
     ];
@@ -110,6 +118,9 @@ impl CommandId {
             CommandId::ViewFit => "view.fit",
             CommandId::ModeToggle => "mode.toggle",
             CommandId::ShadowsToggle => "display.shadows",
+            CommandId::ContactsSelected => "display.contacts.selected",
+            CommandId::ContactsAll => "display.contacts.all",
+            CommandId::ContactsOff => "display.contacts.off",
             CommandId::FeatureManagerToggle => "view.feature-manager",
             CommandId::Fullscreen => "window.fullscreen",
         }
@@ -140,6 +151,9 @@ impl CommandId {
             CommandId::ViewFit => "Fit Room",
             CommandId::ModeToggle => "Collision Mode",
             CommandId::ShadowsToggle => "Shadows",
+            CommandId::ContactsSelected => "Contacts: Selected",
+            CommandId::ContactsAll => "Contacts: All",
+            CommandId::ContactsOff => "Contacts: Off",
             CommandId::FeatureManagerToggle => "FeatureManager",
             CommandId::Fullscreen => "Fullscreen",
         }
@@ -185,6 +199,9 @@ impl CommandId {
             | CommandId::FeatureManagerToggle => Group::View,
             CommandId::ModeToggle => Group::Modes,
             CommandId::ShadowsToggle | CommandId::Fullscreen => Group::Display,
+            CommandId::ContactsSelected | CommandId::ContactsAll | CommandId::ContactsOff => {
+                Group::Contacts
+            }
         }
     }
 }
@@ -213,6 +230,9 @@ pub fn checked(command: CommandId, state: &AppState) -> bool {
             state.engine.collision_mode() == pro100r_core::document::CollisionMode::Advanced
         }
         CommandId::ShadowsToggle => state.show_shadows,
+        CommandId::ContactsSelected => state.contact_mode == ContactMode::Selected,
+        CommandId::ContactsAll => state.contact_mode == ContactMode::All,
+        CommandId::ContactsOff => state.contact_mode == ContactMode::Off,
         CommandId::FeatureManagerToggle => state.show_feature_manager,
         CommandId::Fullscreen => state.fullscreen,
         CommandId::ViewPerspective => state.engine.view() == View::Perspective,
@@ -252,6 +272,9 @@ pub fn run(command: CommandId, root: &mut RootView) -> bool {
         CommandId::ViewFit => root.fit_room(),
         CommandId::ModeToggle => root.toggle_collision_mode(),
         CommandId::ShadowsToggle => root.toggle_shadows(),
+        CommandId::ContactsSelected => root.state.contact_mode = ContactMode::Selected,
+        CommandId::ContactsAll => root.state.contact_mode = ContactMode::All,
+        CommandId::ContactsOff => root.state.contact_mode = ContactMode::Off,
         CommandId::FeatureManagerToggle => root.toggle_feature_manager(),
         CommandId::Fullscreen => root.toggle_fullscreen(),
     }
@@ -326,10 +349,20 @@ pub const RIBBON: &[RibbonTab] = &[
     RibbonTab {
         label: "Dev",
         tab: crate::app::ToolbarTab::Dev,
-        groups: &[RibbonGroup {
-            label: "Scene",
-            commands: &[CommandId::ShadowsToggle, CommandId::FeatureManagerToggle],
-        }],
+        groups: &[
+            RibbonGroup {
+                label: "Scene",
+                commands: &[CommandId::ShadowsToggle, CommandId::FeatureManagerToggle],
+            },
+            RibbonGroup {
+                label: "Contacts",
+                commands: &[
+                    CommandId::ContactsSelected,
+                    CommandId::ContactsAll,
+                    CommandId::ContactsOff,
+                ],
+            },
+        ],
     },
 ];
 
@@ -372,7 +405,11 @@ pub fn menus(state: &AppState) -> Vec<ui_kit_menu::Menu> {
         ui_kit_menu::Menu::new("Tools")
             .item(item(CommandId::ModeToggle))
             .separator()
-            .item(item(CommandId::ShadowsToggle)),
+            .item(item(CommandId::ShadowsToggle))
+            .separator()
+            .item(item(CommandId::ContactsSelected))
+            .item(item(CommandId::ContactsAll))
+            .item(item(CommandId::ContactsOff)),
     ]
 }
 

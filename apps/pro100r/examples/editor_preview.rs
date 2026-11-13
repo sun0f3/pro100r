@@ -12,7 +12,8 @@
 
 use std::path::PathBuf;
 
-use pro100r_core::document::{Project, Room};
+use pro100r_core::collision::EngineConflictReport;
+use pro100r_core::document::{Orientation, Panel, Project, Room};
 use pro100r_core::geometry::Vec3;
 use pro100r_core::scene::pick::ActiveSurface;
 use pro100r_engine::Engine;
@@ -29,6 +30,19 @@ fn sample() -> RootView {
     ] {
         root.add_panel_at(ActiveSurface::Floor, at);
     }
+    // A second panel stacked on the first: their 600 x 400 mm faces meet, so
+    // the contact patch is a large horizontal rectangle, visible through the
+    // top panel (contacts draw with depth Always).
+    root.state.engine.add_panel(Panel::new(
+        Vec3::new(1400.0, 900.0, 24.0),
+        Orientation::LengthAlongX,
+    ));
+    let room = root.state.engine.project().room;
+    root.state.conflicts = EngineConflictReport::build(
+        root.state.engine.panels(),
+        &room,
+        root.state.engine.collision_mode(),
+    );
     root.state.select_only(0);
     // A visual switch for the preview: open a dialog or a menu to look at it.
     match std::env::var("PRO100R_PREVIEW").as_deref() {

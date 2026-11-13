@@ -3,6 +3,8 @@
 
 use egui::Ui;
 use pro100r_core::document::{CollisionMode, Panel, View};
+use pro100r_core::scene::contact::contact_patches;
+use pro100r_core::scene::ContactMode;
 
 use crate::app::shell::{Chrome, RootView};
 use crate::app::AppState;
@@ -24,6 +26,15 @@ pub fn mode_label(mode: CollisionMode) -> &'static str {
     match mode {
         CollisionMode::Basic => "Basic",
         CollisionMode::Advanced => "Advanced",
+    }
+}
+
+/// The status bar's label for a contact mode.
+pub fn contact_mode_label(mode: ContactMode) -> &'static str {
+    match mode {
+        ContactMode::Selected => "Selected",
+        ContactMode::All => "All",
+        ContactMode::Off => "Off",
     }
 }
 
@@ -55,11 +66,18 @@ pub fn panel_status_text(panel: &Panel) -> String {
 
 /// The text the status bar shows.
 pub fn status_text(state: &AppState) -> String {
+    let selection = state.selected_indices();
+    let contacts = contact_patches(state.engine.project())
+        .iter()
+        .filter(|patch| state.contact_mode.shows(patch, &selection))
+        .count();
     let mut text = format!(
-        "{} | {} | Conflicts: {}",
+        "{} | {} | Conflicts: {} | Contacts: {} ({})",
         view_label(state.engine.view()),
         mode_label(state.engine.collision_mode()),
         state.conflicts.conflicting.len(),
+        contacts,
+        contact_mode_label(state.contact_mode),
     );
     let indices = state.selected_indices();
     if indices.len() > 1 {

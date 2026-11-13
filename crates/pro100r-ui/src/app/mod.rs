@@ -6,6 +6,7 @@
 
 use pro100r_core::collision::EngineConflictReport;
 use pro100r_core::scene::camera::Camera;
+use pro100r_core::scene::ContactMode;
 use pro100r_engine::Engine;
 
 use crate::app::property_manager::PanelSettingsState;
@@ -68,6 +69,8 @@ pub struct AppState {
     /// Scene setting: draw the selected panel's shadow. Presentation state
     /// only — not persisted, not undoable.
     pub show_shadows: bool,
+    /// Which contact patches the viewport highlights. Presentation state only.
+    pub contact_mode: ContactMode,
     /// Whether the FeatureManager design tree is docked on the left.
     pub show_feature_manager: bool,
     /// The index of the menu bar's open dropdown, if any.

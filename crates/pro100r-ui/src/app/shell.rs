@@ -26,6 +26,7 @@ use pro100r_core::geometry::Vec3;
 use pro100r_core::io::storage;
 use pro100r_core::scene::camera::{ease_in_out, Camera, ViewInsets, VIEWPORT};
 use pro100r_core::scene::pick::{nearest_face, ActiveSurface};
+use pro100r_core::scene::ContactMode;
 use pro100r_core::theme::Tokens;
 use pro100r_engine::movement::{
     keyboard_move, move_to_limit, resize_axis, KeyboardMove, KeyboardStep, MoveDirection,
@@ -224,6 +225,7 @@ impl RootView {
                 shift_held: false,
                 toolbar_tab: ToolbarTab::Main,
                 show_shadows: false,
+                contact_mode: ContactMode::Selected,
                 show_feature_manager: true,
                 open_menu: None,
                 save_as: None,
@@ -1136,6 +1138,23 @@ mod tests {
     fn root() -> RootView {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         RootView::new(Engine::new(Project::new("Test", room)))
+    }
+
+    #[test]
+    fn contact_modes_change_the_state_and_the_status_line() {
+        let mut root = root();
+        assert_eq!(root.state.contact_mode, ContactMode::Selected);
+        assert!(status_bar::status_text(&root.state).contains("Contacts: 0 (Selected)"));
+
+        use crate::app::commands::{self, CommandId};
+        assert!(commands::run(CommandId::ContactsAll, &mut root));
+        assert_eq!(root.state.contact_mode, ContactMode::All);
+        assert!(commands::checked(CommandId::ContactsAll, &root.state));
+        assert!(status_bar::status_text(&root.state).contains("Contacts: 0 (All)"));
+
+        assert!(commands::run(CommandId::ContactsOff, &mut root));
+        assert_eq!(root.state.contact_mode, ContactMode::Off);
+        assert!(status_bar::status_text(&root.state).contains("Contacts: 0 (Off)"));
     }
 
     #[test]

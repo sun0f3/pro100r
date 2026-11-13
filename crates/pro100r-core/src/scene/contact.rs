@@ -20,9 +20,10 @@ const PLUS_FACE: [u8; 3] = [2, 4, 0];
 const MINUS_FACE: [u8; 3] = [3, 5, 1];
 
 /// Which contacts the viewport highlights.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ContactMode {
     /// Patches touching the selected panels (default).
+    #[default]
     Selected,
     /// Every patch in the project.
     All,
@@ -30,9 +31,14 @@ pub enum ContactMode {
     Off,
 }
 
-impl Default for ContactMode {
-    fn default() -> Self {
-        Self::Selected
+impl ContactMode {
+    /// True when this patch is shown for `selection`.
+    pub fn shows(self, patch: &ContactPatch, selection: &[usize]) -> bool {
+        match self {
+            ContactMode::Off => false,
+            ContactMode::All => true,
+            ContactMode::Selected => patch.panels.iter().any(|index| selection.contains(index)),
+        }
     }
 }
 
@@ -99,14 +105,14 @@ fn between(first: usize, a: Aabb, second: usize, b: Aabb) -> Option<ContactPatch
 
         let gap_ab = b.min.component(axis) - a.max.component(axis);
         let gap_ba = a.min.component(axis) - b.max.component(axis);
-        let (gap, faces, sign, plane) = if gap_ab >= -EPS && gap_ab <= CONTACT_TOLERANCE {
+        let (gap, faces, sign, plane) = if (-EPS..=CONTACT_TOLERANCE).contains(&gap_ab) {
             (
                 gap_ab.max(0.0),
                 [PLUS_FACE[axis], MINUS_FACE[axis]],
                 1.0,
                 (a.max.component(axis) + b.min.component(axis)) * 0.5,
             )
-        } else if gap_ba >= -EPS && gap_ba <= CONTACT_TOLERANCE {
+        } else if (-EPS..=CONTACT_TOLERANCE).contains(&gap_ba) {
             (
                 gap_ba.max(0.0),
                 [MINUS_FACE[axis], PLUS_FACE[axis]],
