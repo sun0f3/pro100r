@@ -45,6 +45,9 @@ pub struct PanelFile {
     pub orientation: Orientation,
     pub material: Material,
     pub color: [u8; 3],
+    /// Missing in older files: they load as flat.
+    #[serde(default)]
+    pub decor: u8,
     pub name: Option<String>,
     pub locks: LocksFile,
 }
@@ -82,6 +85,7 @@ impl ProjectFile {
                     orientation: p.orientation,
                     material: p.material,
                     color: p.color,
+                    decor: p.decor,
                     name: p.name.clone(),
                     locks: LocksFile {
                         length: p.locks.length,
@@ -115,6 +119,7 @@ impl ProjectFile {
             rebuilt.thickness = panel.thickness;
             rebuilt.material = panel.material;
             rebuilt.color = panel.color;
+            rebuilt.decor = panel.decor;
             rebuilt.name = panel.name;
             rebuilt.locks = DimensionLocks {
                 length: panel.locks.length,

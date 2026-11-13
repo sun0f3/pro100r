@@ -83,6 +83,8 @@ pub struct Panel {
     pub orientation: Orientation,
     pub material: Material,
     pub color: [u8; 3],
+    /// Built-in decor: `0` flat, `1` wood (see [`crate::decor`]).
+    pub decor: u8,
     pub name: Option<String>,
     pub locks: DimensionLocks,
 }
@@ -102,6 +104,7 @@ impl Panel {
             orientation,
             material: Material::Chipboard,
             color: DEFAULT_COLOR,
+            decor: crate::decor::FLAT,
             name: None,
             locks: DimensionLocks::default_new(),
         }

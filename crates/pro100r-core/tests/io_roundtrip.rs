@@ -1,3 +1,4 @@
+use pro100r_core::decor::WOOD;
 use pro100r_core::document::{CollisionMode, Material, Orientation, Panel, Project, Room, View};
 use pro100r_core::geometry::Vec3;
 use pro100r_core::io::schema::ProjectFile;
@@ -13,6 +14,7 @@ fn sample_project() -> (Project, View, CollisionMode) {
     panel.thickness = 25.0;
     panel.material = Material::Mdf;
     panel.color = [10, 20, 30];
+    panel.decor = WOOD;
     panel.name = Some("Полка".into());
     panel.locks.length = true;
     panel.locks.width = false;
@@ -43,6 +45,7 @@ fn a_project_survives_a_json_round_trip() {
     assert_eq!(after.orientation, before.orientation);
     assert_eq!(after.material, before.material);
     assert_eq!(after.color, before.color);
+    assert_eq!(after.decor, before.decor);
     assert_eq!(after.name, before.name);
     assert_eq!(after.locks, before.locks);
 
@@ -145,4 +148,18 @@ fn saving_and_loading_a_file_preserves_the_project() {
     assert_eq!(lview, View::Top);
     assert_eq!(lmode, CollisionMode::Advanced);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_old_file_without_decor_loads_flat() {
+    let (project, view, mode) = sample_project();
+    let file = ProjectFile::from_project(&project, view, mode);
+    let mut json = serde_json::to_value(&file).unwrap();
+    json["panels"][0]
+        .as_object_mut()
+        .expect("a panel object")
+        .remove("decor");
+    let parsed: ProjectFile = serde_json::from_value(json).unwrap();
+    let (restored, _, _) = parsed.into_project().unwrap();
+    assert_eq!(restored.panels[0].decor, pro100r_core::decor::FLAT);
 }
