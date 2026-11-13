@@ -8,7 +8,9 @@ use pro100r_core::document::{Orientation, Panel, Project, Room, View};
 use pro100r_core::geometry::Vec3;
 use pro100r_core::scene::camera::{Camera, VIEWPORT};
 use pro100r_core::scene::describe::SceneOptions;
-use pro100r_core::scene::render::{EdgeKind, EdgeSegment, Quad, RenderScene};
+use pro100r_core::scene::render::{
+    ContactDraw, EdgeKind, EdgeSegment, PanelInstance, Quad, RenderScene,
+};
 use pro100r_gpu::Renderer;
 
 struct Gpu {
@@ -239,6 +241,7 @@ fn a_translucent_decal_draws() {
             corners,
             color: [255, 0, 0, 128],
         }],
+        contacts: Vec::new(),
         bounds: room.bounds(),
         camera,
         background: [255, 255, 255, 255],
@@ -265,6 +268,7 @@ fn empty_scene(camera: Camera, room: &Room) -> RenderScene {
         panels: Vec::new(),
         lines: Vec::new(),
         decals: Vec::new(),
+        contacts: Vec::new(),
         bounds: room.bounds(),
         camera,
         background: [255, 255, 255, 255],
@@ -385,5 +389,61 @@ fn a_line_crossing_the_near_plane_is_clipped() {
     assert!(
         count_red(&image) > 0,
         "the front part of the clipped line must draw"
+    );
+}
+
+#[test]
+fn a_contact_patch_draws_through_a_panel() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let room = room();
+    let camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+    let (right, up) = camera.screen_basis();
+    let center = camera.target;
+    let half = 220.0;
+    let corners = [
+        center - right * half - up * half,
+        center + right * half - up * half,
+        center + right * half + up * half,
+        center - right * half + up * half,
+    ];
+    let panel = PanelInstance {
+        center: world(center),
+        half: [400.0, 400.0, 400.0],
+        color: [220, 130, 50, 255],
+        flags: 0,
+        length_axis: 0,
+        width_axis: 1,
+        decor: 0,
+    };
+    let scene = RenderScene {
+        room: Vec::new(),
+        panels: vec![panel],
+        lines: Vec::new(),
+        decals: Vec::new(),
+        contacts: vec![ContactDraw {
+            corners,
+            fill: [0, 255, 0, 255],
+            rim: [0, 180, 0, 255],
+            rim_width: 2.0,
+        }],
+        bounds: room.bounds(),
+        camera,
+        background: [255, 255, 255, 255],
+        selection: [0.2, 0.52, 1.0, 0.3],
+    };
+
+    let mut renderer = Renderer::new(
+        gpu.device.clone(),
+        gpu.queue.clone(),
+        wgpu::TextureFormat::Rgba8Unorm,
+        gpu.samples,
+    );
+    let image = render(&gpu, &mut renderer, &scene);
+    let pixel = centre(&image);
+    assert!(
+        pixel[1] > pixel[0] && pixel[1] > pixel[2],
+        "the contact fill must draw over the panel, got {pixel:?}"
     );
 }
