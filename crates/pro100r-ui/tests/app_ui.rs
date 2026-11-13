@@ -418,6 +418,28 @@ fn the_align_card_appears_only_for_a_multi_selection() {
     );
 }
 
+/// The PropertyManager's wood tile switches the panel's decor on and off.
+#[test]
+fn the_property_manager_switches_the_panel_decor() {
+    use pro100r_core::decor::{FLAT, WOOD};
+    let mut h = harness_with_panel();
+    h.app.open_settings();
+    h.frames(2);
+    assert!(h.has("decor-wood"), "the wood tile must be painted");
+
+    h.click("decor-wood");
+    h.click("settings-ok");
+    h.frame();
+    assert_eq!(h.app.state.engine.panel(0).unwrap().decor, WOOD);
+
+    h.app.open_settings();
+    h.frames(2);
+    h.click("decor-flat");
+    h.click("settings-ok");
+    h.frame();
+    assert_eq!(h.app.state.engine.panel(0).unwrap().decor, FLAT);
+}
+
 /// Double-clicking a panel opens the PropertyManager; typing a dimension and
 /// confirming applies it to the panel.
 #[test]

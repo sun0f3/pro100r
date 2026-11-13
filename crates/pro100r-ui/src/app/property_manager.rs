@@ -9,11 +9,12 @@
 //! the card open and the document untouched.
 
 use egui::{Context, Ui};
+use pro100r_core::decor::{self, FLAT, WOOD};
 use pro100r_core::document::{Material, Panel};
 use pro100r_core::theme::{Tokens, MATERIAL_SWATCHES};
 
 use crate::app::shell::RootView;
-use crate::ui_kit::{frame, widgets};
+use crate::ui_kit::{frame, registry, widgets};
 
 /// A field the PropertyManager edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +118,7 @@ pub fn show(root: &mut RootView, ctx: &Context) {
         material_row(ui, &mut settings);
         ui.add_space(tokens.space_1);
         swatch_row(ui, &mut settings);
+        decor_row(ui, &mut settings);
         ui.add_space(tokens.space_2);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -203,6 +205,53 @@ fn material_row(ui: &mut Ui, settings: &mut PanelSettingsState) {
         }
         if widgets::button(ui, "material-MDF", "MDF", true, current == Material::Mdf).clicked() {
             settings.panel.material = Material::Mdf;
+        }
+    });
+}
+
+/// The built-in decor palette: flat or the procedural wood, whose preview is
+/// generated from the same bytes the GPU uploads and tinted by the panel colour.
+fn decor_row(ui: &mut Ui, settings: &mut PanelSettingsState) {
+    let t = Tokens::get();
+    ui.horizontal(|ui| {
+        ui.add_sized([96.0, 22.0], egui::Label::new("Decor"));
+        if widgets::button(ui, "decor-flat", "Flat", true, settings.panel.decor == FLAT).clicked() {
+            settings.panel.decor = FLAT;
+        }
+
+        let size = egui::vec2(64.0, 32.0);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        let bytes = decor::wood_texture_at(64);
+        let image = egui::ColorImage::from_rgba_unmultiplied([64, 64], &bytes);
+        let texture =
+            ui.ctx()
+                .load_texture("decor-wood-preview", image, egui::TextureOptions::LINEAR);
+        let tint = egui::Color32::from_rgb(
+            settings.panel.color[0],
+            settings.panel.color[1],
+            settings.panel.color[2],
+        );
+        ui.painter().image(
+            texture.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            tint,
+        );
+        let selected = settings.panel.decor == WOOD;
+        let stroke = if selected {
+            egui::Stroke::new(2.0_f32, crate::ui_kit::highlight())
+        } else {
+            egui::Stroke::new(1.0_f32, crate::ui_kit::rgb(t.border))
+        };
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(t.radius_sm as u8),
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        registry::publish("decor-wood", rect);
+        if response.on_hover_text("Wood").clicked() {
+            settings.panel.decor = WOOD;
         }
     });
 }
