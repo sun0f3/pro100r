@@ -123,8 +123,23 @@
     `docs/screenshots/wgpu-wood-palette.png`.
   - Проверено: `cargo test`, `cargo xtask`, clippy, fmt — зелёные.
 
-- **P5 — next:** удалить painter/`paint_order`, painter-fallback и лишний
-  `glow`; ADR-0010, GLOSSARY, финальные тесты и скриншоты.
+- **P5 — done (2026-11-13).**
+  - Удалены painter-путь, `SceneDescription`, `ScenePrimitive`,
+    `scene::describe`, `scene::order`/`paint_order`, core-тест
+    `scene_occlusion` и пример `preview_scene`.
+  - Viewport рисует только GPU-сцену; фон остаётся egui-заливкой (её видят
+    headless-тесты без GPU). `PRO100R_PAINTER`/`render_mode` удалены,
+    painter-only `Camera::clip_polygon_near` тоже.
+  - `SceneOptions` вынесены в `scene/options.rs`, геометрия — в
+    `scene/geometry.rs`; `RenderScene` — единственная модель сцены.
+  - eframe переведён на `default-features = false` + wgpu/default_fonts/
+    accesskit/wayland/x11; `glow` больше не в активном графе зависимостей.
+  - Добавлены `docs/adr/0010-wgpu-viewport.md` (ADR-0005 помечен superseded),
+    обновлён `GLOSSARY.md` (depth, RenderScene, Contact patch, Decor,
+    Viewport) и `docs/screenshots/editor.png`.
+  - Тесты: `cargo test` (core/GPU/UI), `cargo xtask`, clippy, fmt — зелёные.
+  - P3b (AO Off/Low/High) остаётся опциональной будущей фазой; обязательные
+    P0–P5 закрыты.
 
 ## Архитектура (кратко)
 

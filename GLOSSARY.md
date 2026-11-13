@@ -20,7 +20,7 @@ The active room surface whose normal forms the smallest angle with the camera di
 
 ## Panel
 
-The primary domain entity: a rectangular sheet-material part representing a piece of chipboard (ДСП) or MDF. A panel has a position, dimensions, orientation relative to the room, material, color, optional name, and independent dimension locks.
+The primary domain entity: a rectangular sheet-material part representing a piece of chipboard (ДСП) or MDF. A panel has a position, dimensions, orientation relative to the room, material, color, decor, optional name, and independent dimension locks.
 
 Not to be confused with a Docker: a Docker is a bar of the editor shell, a Panel is a piece of sheet material.
 
@@ -49,6 +49,13 @@ A per-panel, per-dimension restriction that prevents the dimension from being ch
 ## Material
 
 The sheet material of a panel: chipboard (ДСП) or MDF. Material is recorded in the model but does not by itself affect rendering.
+
+## Decor
+
+The built-in surface finish of a panel: `0` flat (the panel colour alone) or `1`
+wood. Wood is a procedural, seamless sRGB texture whose grain runs along the
+panel's Length; the panel colour tints it. The tile is 1200 × 600 mm. Decor is
+saved with the panel; missing decor in older files loads as flat.
 
 ## Orientation
 
@@ -124,19 +131,26 @@ The engine-level representation of every user-visible edit, including adding, de
 
 The camera presentation of the scene: perspective, front, rear, top, or bottom. Changing View is not an editable document action and is not recorded in undo history.
 
-## Paint order
+## Depth buffer
 
-The back-to-front sequence in which the Viewport paints Panels, so that a nearer
-Panel covers a farther one. Pairs of non-intersecting Panels whose screen
-silhouettes overlap are ordered geometrically; Panels that share no screen area
-fall back to their centre depth. The contract is recorded in ADR-0005.
+The offscreen depth attachment of the Viewport. It is `Depth32Float`, reversed
+(near maps to 1, far to 0, clear value 0) and compared with `Greater`; opaque
+faces write depth, while lines, decals and contact patches test it without
+writing. Depth replaces the former paint order, which is historical (ADR-0005,
+superseded by ADR-0010).
 
-## Panel group
+## RenderScene
 
-All the drawable parts of one Panel — its faces, its edges, its hover and
-selection styling, and its conflict markers — painted together at the Panel's
-place in the Paint order. No other Panel's primitives ever appear inside a Panel
-group.
+The toolkit-free scene data `pro100r-core` builds for one frame: room surfaces,
+grid and axes, panel instances, screen-space edges, contact patches, translucent
+decals, bounds and camera. `pro100r-gpu` uploads it; there is no separate UI copy.
+
+## Contact patch
+
+The rectangle where one panel's face meets the opposite face of another panel,
+within the contact tolerance (0.5 mm). It is rendered as a translucent fill plus
+a rim with depth `Always`, so it stays visible through the panels that hide it.
+The Contact mode chooses Selected, All or Off.
 
 ## Editor shell
 
@@ -144,7 +158,7 @@ The window around the scene. These are UI terms: none of them is a domain entity
 
 ### Viewport
 
-The area of the editor window that shows the 3D scene. The Viewport fills the whole window content area; Dockers hang over it instead of shrinking it.
+The area of the editor window that shows the 3D scene. It fills the whole window content area; Dockers hang over it instead of shrinking it. The scene is drawn by a wgpu callback into an offscreen target and blitted into egui's pass; the window itself stays depthless and MSAA-free (ADR-0010).
 
 _Avoid_: canvas, scene view
 
@@ -215,13 +229,13 @@ its projection.
 ### PropertyManager
 
 The Modal that edits the selected Panel: Length, Width, Thickness with their
-dimension locks, the optional name, the material and the colour. The working
+dimension locks, the optional name, the material, the colour and the Decor tile. The working
 copy is validated only on confirm; a rejected dimension keeps the Modal open and
 the Panel unchanged.
 
 ### Status bar
 
-The Docker at the bottom of the Viewport that shows the current state: View, Collision mode, Conflict count, the multi-selection count, and the primary selected panel's name and centre coordinates in millimetres.
+The Docker at the bottom of the Viewport that shows the current state: View, Collision mode, Conflict count, the number of contact patches currently shown and the Contact mode, the multi-selection count, and the primary selected panel's name and centre coordinates in millimetres.
 
 _Avoid_: status line
 

@@ -25,7 +25,7 @@ snapshot made us hand-build.
    only crate that names `eframe`; it opens the window and forwards frames to
    `pro100r_ui::app::StartupView`.
 2. **The workspace is layered and the guard is executable.** `pro100r-core`
-   (geometry, document, scene description, project files, theme) sits below
+   (geometry, document, RenderScene, project files, theme) sits below
    `pro100r-engine` (undo, collision-aware movement) and `pro100r-ui`; the
    binary and `pro100r-xtask` are exempt. `xtask/src/layers.rs` reads the crate
    graph and fails when a crate below the UI layer reaches a toolkit, directly

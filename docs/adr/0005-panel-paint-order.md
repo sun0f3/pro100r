@@ -1,6 +1,7 @@
 # Panel paint order is a geometric depth order, not document order
 
-**Status:** accepted
+**Status:** superseded by [ADR-0010](0010-wgpu-viewport.md). The painter and
+paint order were removed in P5.
 
 The Viewport paints `SceneDescription` primitives in vector order and has no
 depth buffer, so a nearer Panel is visible only if it paints later. `describe`

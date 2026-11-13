@@ -9,8 +9,9 @@ These are facts measured here, not guesses.
   `cargo build --offline` because the registry cache already holds the crates.
 - Machine: Apple M1 Pro, Metal 3. eframe's wgpu renderer (Metal) works; glow
   remains available as a fallback, but `apps/pro100r` selects `Renderer::Wgpu`.
-  The viewport's GPU scene is the default; `PRO100R_PAINTER=1` keeps the old
-  painter path for comparison.
+  The viewport is wgpu-only. The former painter path and its environment
+  switch were removed in P5; headless UI tests still paint the background fill
+  and do not execute the GPU callback.
 
 ## Toolkit
 
