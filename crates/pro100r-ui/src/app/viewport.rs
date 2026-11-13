@@ -11,6 +11,7 @@ use pro100r_core::geometry::Vec3;
 use pro100r_core::scene::camera::Camera;
 use pro100r_core::scene::describe::{SceneDescription, SceneOptions, ScenePrimitive};
 use pro100r_core::scene::pick::{nearest_face, pick_panel_hit, pick_surface};
+use pro100r_core::scene::render::RenderScene;
 use pro100r_core::theme;
 use pro100r_core::theme::Tokens;
 use pro100r_engine::movement::move_on_plane;
@@ -156,12 +157,6 @@ pub fn show(root: &mut RootView, ui: &mut Ui, input: ViewportInput<'_>) {
     options.selection = root.state.selected_indices();
     options.hover = root.hover;
     options.shadows = root.state.show_shadows;
-    let scene = SceneDescription::build(
-        root.state.engine.project(),
-        &root.state.camera,
-        &root.state.conflicts,
-        &options,
-    );
     let camera = root.state.camera;
     let handles = root.resize_handles();
 
@@ -174,11 +169,46 @@ pub fn show(root: &mut RootView, ui: &mut Ui, input: ViewportInput<'_>) {
     registry::publish("viewport", rect);
     root.canvas = rect;
 
+    let size = (rect.width() as f64, rect.height() as f64);
+
+    // The GPU path is the default once the app installed its renderer. The
+    // painter stays as the fallback for tests and for `PRO100R_PAINTER=1`.
+    if !crate::app::render_mode::painter_forced() && pro100r_gpu::installed() {
+        let scene = RenderScene::build(
+            root.state.engine.project(),
+            &camera,
+            &root.state.conflicts,
+            &options,
+        );
+        let painter = ui.painter_at(rect);
+        painter.add(pro100r_gpu::egui_wgpu::Callback::new_paint_callback(
+            rect,
+            pro100r_gpu::ViewportCallback::new(rect, scene),
+        ));
+        paint_handles(&painter, &handles, &camera, rect, size);
+        if root.state.arming_add_panel {
+            painter.rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(2.0_f32, crate::ui_kit::highlight()),
+                StrokeKind::Inside,
+            );
+        }
+        apply_input(root, &ctx, rect, size, &blocked_at);
+        return;
+    }
+
+    let scene = SceneDescription::build(
+        root.state.engine.project(),
+        &camera,
+        &root.state.conflicts,
+        &options,
+    );
+
     // Paint the scene: every quad becomes a filled polygon, every line a
     // stroke. Polygons are clipped against the camera's near plane first, so a
     // wall or panel crossing the camera does not vanish.
     let painter = ui.painter_at(rect);
-    let size = (rect.width() as f64, rect.height() as f64);
     painter.rect_filled(rect, 0.0, crate::ui_kit::rgb(Tokens::get().space));
     paint_scene(&painter, &scene, &camera, rect, size);
     paint_handles(&painter, &handles, &camera, rect, size);

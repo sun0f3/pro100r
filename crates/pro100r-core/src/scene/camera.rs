@@ -1,5 +1,6 @@
 use crate::document::{Room, View};
 use crate::geometry::{Aabb, Vec3};
+use crate::scene::matrix::Mat4;
 
 /// The viewport size used by the camera, pick and describe tests.
 /// The standard views fit the room to this viewport, so the framing
@@ -340,6 +341,80 @@ impl Camera {
     pub fn screen_basis(&self) -> (Vec3, Vec3) {
         let (right, up, _, _, _) = self.basis((1000.0, 1000.0));
         (right, up)
+    }
+
+    /// Near/far planes that keep a scene inside `bounds` visible. In
+    /// perspective the near plane stays positive; the orthographic camera may
+    /// stand inside the scene, so its near plane may be negative.
+    pub fn clip(&self, bounds: &Aabb) -> (f64, f64) {
+        let radius = bounds.size().length() * 0.5 + (bounds.center() - self.target).length();
+        match self.projection {
+            Projection::Perspective => {
+                let near = (self.distance - 2.0 * radius)
+                    .max(self.distance * 1e-3)
+                    .max(NEAR_DEPTH);
+                let far = (self.distance + 2.0 * radius + 1.0).max(near + 1.0);
+                (near, far)
+            }
+            Projection::Orthographic => {
+                let near = self.distance - 2.0 * radius - 1.0;
+                let far = (self.distance + 2.0 * radius + 1.0).max(near + 1.0);
+                (near, far)
+            }
+        }
+    }
+
+    /// The view matrix: world → view, the camera looking down −Z.
+    pub fn view_matrix(&self) -> Mat4 {
+        let (right, up) = self.screen_basis();
+        let back = Vec3::ZERO - self.view_direction();
+        let eye = self.position();
+        Mat4([
+            [right.x, up.x, back.x, 0.0],
+            [right.y, up.y, back.y, 0.0],
+            [right.z, up.z, back.z, 0.0],
+            [-right.dot(eye), -up.dot(eye), -back.dot(eye), 1.0],
+        ])
+    }
+
+    /// The projection matrix: depth 0 at the near plane and 1 at the far one.
+    pub fn projection_matrix(&self, aspect: f64, near: f64, far: f64) -> Mat4 {
+        let aspect = if aspect.is_finite() && aspect > 1e-6 {
+            aspect
+        } else {
+            1.0
+        };
+        let near = near.max(-1e9);
+        let far = far.max(near + 1e-6);
+        let tan_v = (self.fov_degrees.to_radians() * 0.5).tan();
+        match self.projection {
+            Projection::Perspective => {
+                let f = 1.0 / tan_v;
+                Mat4([
+                    [f / aspect, 0.0, 0.0, 0.0],
+                    [0.0, f, 0.0, 0.0],
+                    [0.0, 0.0, far / (near - far), -1.0],
+                    [0.0, 0.0, near * far / (near - far), 0.0],
+                ])
+            }
+            Projection::Orthographic => {
+                let half_h = self.distance * tan_v;
+                let half_w = half_h * aspect;
+                Mat4([
+                    [1.0 / half_w, 0.0, 0.0, 0.0],
+                    [0.0, 1.0 / half_h, 0.0, 0.0],
+                    [0.0, 0.0, 1.0 / (near - far), 0.0],
+                    [0.0, 0.0, near / (near - far), 1.0],
+                ])
+            }
+        }
+    }
+
+    /// The CPU view-projection: depth 0 near, 1 far.
+    pub fn view_projection(&self, aspect: f64, bounds: &Aabb) -> Mat4 {
+        let (near, far) = self.clip(bounds);
+        self.projection_matrix(aspect, near, far)
+            .mul(&self.view_matrix())
     }
 
     /// The camera basis: (right, up, forward) and the half-view tangents.
@@ -990,5 +1065,103 @@ mod tests {
             angles.pitch_deg > 89.0,
             "the top view looks almost straight down, got {angles:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod matrix_tests {
+    use super::*;
+    use crate::geometry::Vec3;
+
+    fn camera(projection: Projection) -> Camera {
+        Camera {
+            target: Vec3::new(2000.0, 1500.0, 1250.0),
+            distance: 6000.0,
+            yaw: -std::f64::consts::FRAC_PI_4,
+            pitch: 0.5,
+            fov_degrees: 50.0,
+            projection,
+        }
+    }
+
+    fn room() -> Aabb {
+        Aabb::new(Vec3::ZERO, Vec3::new(4000.0, 3000.0, 2500.0))
+    }
+
+    fn points() -> [Vec3; 8] {
+        [
+            Vec3::ZERO,
+            Vec3::new(4000.0, 3000.0, 2500.0),
+            Vec3::new(0.0, 3000.0, 0.0),
+            Vec3::new(4000.0, 0.0, 2500.0),
+            Vec3::new(2000.0, 1500.0, 1250.0),
+            Vec3::new(600.0, 400.0, 16.0),
+            Vec3::new(3400.0, 2600.0, 2400.0),
+            Vec3::new(1200.0, 900.0, 800.0),
+        ]
+    }
+
+    #[test]
+    fn the_matrix_matches_the_cpu_projection_in_perspective() {
+        let camera = camera(Projection::Perspective);
+        let bounds = room();
+        let viewport = (1000.0, 800.0);
+        let aspect = viewport.0 / viewport.1;
+        let vp = camera.view_projection(aspect, &bounds);
+        for point in points() {
+            let Some(ndc) = vp.project(point) else {
+                continue;
+            };
+            let (x, y) = camera.project(point, viewport).expect("in front");
+            let expected_x = (0.5 + ndc[0] / 2.0) * viewport.0;
+            let expected_y = (0.5 - ndc[1] / 2.0) * viewport.1;
+            assert!(
+                (x - expected_x).abs() < 1e-6 && (y - expected_y).abs() < 1e-6,
+                "point {point:?}: cpu ({x}, {y}) vs matrix ({expected_x}, {expected_y})"
+            );
+        }
+    }
+
+    #[test]
+    fn the_matrix_matches_the_cpu_projection_in_orthographic() {
+        let camera = camera(Projection::Orthographic);
+        let bounds = room();
+        let viewport = (1000.0, 800.0);
+        let aspect = viewport.0 / viewport.1;
+        let vp = camera.view_projection(aspect, &bounds);
+        for point in points() {
+            let ndc = vp.project(point).expect("orthographic always projects");
+            let (x, y) = camera.project(point, viewport).expect("projects");
+            let expected_x = (0.5 + ndc[0] / 2.0) * viewport.0;
+            let expected_y = (0.5 - ndc[1] / 2.0) * viewport.1;
+            assert!(
+                (x - expected_x).abs() < 1e-6 && (y - expected_y).abs() < 1e-6,
+                "point {point:?}: cpu ({x}, {y}) vs matrix ({expected_x}, {expected_y})"
+            );
+        }
+    }
+
+    #[test]
+    fn clip_puts_near_at_zero_and_far_at_one() {
+        for projection in [Projection::Perspective, Projection::Orthographic] {
+            let camera = camera(projection);
+            let bounds = room();
+            let (near, far) = camera.clip(&bounds);
+            assert!(far > near);
+            let vp = camera.view_projection(1.0, &bounds);
+            let eye = camera.position();
+            let forward = camera.view_direction();
+            let z = |distance: f64| vp.project(eye + forward * distance).expect("projects")[2];
+            assert!(
+                (z(near) - 0.0).abs() < 1e-4,
+                "{projection:?} near z {}",
+                z(near)
+            );
+            assert!(
+                (z(far) - 1.0).abs() < 1e-3,
+                "{projection:?} far z {}",
+                z(far)
+            );
+        }
     }
 }

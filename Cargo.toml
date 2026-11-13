@@ -10,7 +10,12 @@ edition = "2021"
 pro100r-core = { path = "crates/pro100r-core" }
 pro100r-engine = { path = "crates/pro100r-engine" }
 pro100r-ui = { path = "crates/pro100r-ui" }
+pro100r-gpu = { path = "crates/pro100r-gpu" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 egui = "0.31"
-eframe = "0.31"
+egui-wgpu = "0.31"
+wgpu = "24"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+eframe = { version = "0.31", features = ["wgpu"] }

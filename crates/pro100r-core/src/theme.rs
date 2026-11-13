@@ -146,6 +146,10 @@ pub mod scene {
     pub const SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.22];
     pub const HANDLE_EDGE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
     pub const ROOM: [f32; 4] = [0.93, 0.93, 0.9, 1.0];
+    /// The contact patch fill and its rim; green, distinct from the blue
+    /// selection and the red conflict.
+    pub const CONTACT: [f32; 4] = [0.10, 0.80, 0.40, 0.35];
+    pub const CONTACT_RIM: [f32; 4] = [0.02, 0.50, 0.22, 1.0];
     pub const AXIS_X: [f32; 4] = [0.85, 0.25, 0.25, 1.0];
     pub const AXIS_Y: [f32; 4] = [0.20, 0.65, 0.30, 1.0];
     pub const AXIS_Z: [f32; 4] = [0.25, 0.45, 0.95, 1.0];

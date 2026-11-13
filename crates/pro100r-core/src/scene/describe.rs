@@ -2,6 +2,7 @@ use crate::collision::EngineConflictReport;
 use crate::document::{Panel, Project, Room, View};
 use crate::geometry::{Aabb, Vec3};
 use crate::scene::camera::Camera;
+use crate::scene::contact::ContactMode;
 use crate::scene::pick::{active_surfaces, ActiveSurface};
 use crate::theme::scene;
 
@@ -49,6 +50,8 @@ pub struct SceneOptions {
     pub shadows: bool,
     /// The future X-ray mode: show hidden faces and edges too. Off by default.
     pub xray: bool,
+    /// Which contact patches to highlight. Selected by default.
+    pub contacts: ContactMode,
 }
 
 impl SceneOptions {
@@ -61,6 +64,7 @@ impl SceneOptions {
             hover: None,
             shadows: false,
             xray: false,
+            contacts: ContactMode::Selected,
         }
     }
 
@@ -248,7 +252,7 @@ fn with_alpha(mut color: [f32; 4], alpha: f32) -> [f32; 4] {
 /// The selected panel's footprint on a visible room surface: its extent on
 /// the two in-plane axes, clipped to the surface, inset half a millimetre into
 /// the room so it paints over the surface instead of z-fighting with it.
-fn shadow_quad(panel: &Panel, surface: ActiveSurface, room: &Aabb) -> Option<[Vec3; 4]> {
+pub(crate) fn shadow_quad(panel: &Panel, surface: ActiveSurface, room: &Aabb) -> Option<[Vec3; 4]> {
     const INSET: f64 = 0.5;
     let aabb = panel.aabb();
     let (room_min, room_max) = (room.min, room.max);
@@ -320,7 +324,7 @@ fn shadow_quad(panel: &Panel, surface: ActiveSurface, room: &Aabb) -> Option<[Ve
 
 /// The conflict region of a panel: the intersection with its first partner,
 /// or the part outside the room.
-fn conflict_region(
+pub(crate) fn conflict_region(
     index: usize,
     panel: &Panel,
     project: &Project,
@@ -358,7 +362,7 @@ fn conflict_region(
 /// axis pointing into the room from the origin corner, so the triad stays
 /// three-dimensional in the standard views. Its length scales with the
 /// smallest room dimension so the triad reads at any room size.
-fn axis_triad(room: &Room, surfaces: &[ActiveSurface]) -> [ScenePrimitive; 3] {
+pub(crate) fn axis_triad(room: &Room, surfaces: &[ActiveSurface]) -> [ScenePrimitive; 3] {
     let bounds = room.bounds();
     let mut corner = Vec3::ZERO;
     let mut directions = [Vec3::new(1.0, 1.0, 1.0); 3];
@@ -389,7 +393,7 @@ fn axis_triad(room: &Room, surfaces: &[ActiveSurface]) -> [ScenePrimitive; 3] {
 }
 
 /// The surface's four corners, wound consistently.
-fn surface_quad(surface: ActiveSurface, bounds: &Aabb) -> [Vec3; 4] {
+pub(crate) fn surface_quad(surface: ActiveSurface, bounds: &Aabb) -> [Vec3; 4] {
     let (min, max) = (bounds.min, bounds.max);
     match surface {
         ActiveSurface::Floor => [
@@ -432,7 +436,7 @@ fn surface_quad(surface: ActiveSurface, bounds: &Aabb) -> [Vec3; 4] {
 }
 
 /// Grid lines across the surface, every `GRID_STEP` millimetres.
-fn surface_grid(surface: ActiveSurface, bounds: &Aabb) -> Vec<(Vec3, Vec3)> {
+pub(crate) fn surface_grid(surface: ActiveSurface, bounds: &Aabb) -> Vec<(Vec3, Vec3)> {
     let mut lines = Vec::new();
     let (min, max) = (bounds.min, bounds.max);
     match surface {
@@ -605,6 +609,23 @@ fn box_edges(aabb: &Aabb) -> Vec<Edge> {
         edge(2, 6, [2, 4]),
         edge(3, 7, [3, 4]),
     ]
+}
+
+/// The edges of a box that border at least one face pointing toward the
+/// camera. Hidden edges are not drawn at all, so their thick screen-space
+/// quads cannot leak past a panel's silhouette; depth still hides edges
+/// behind other panels.
+pub(crate) fn visible_box_edges(aabb: &Aabb, camera: &Camera, xray: bool) -> Vec<(Vec3, Vec3)> {
+    let faces = box_faces(aabb);
+    let visible: Vec<bool> = faces
+        .iter()
+        .map(|face| xray || face_toward_camera(face, camera))
+        .collect();
+    box_edges(aabb)
+        .into_iter()
+        .filter(|edge| visible[edge.faces[0]] || visible[edge.faces[1]])
+        .map(|edge| (edge.from, edge.to))
+        .collect()
 }
 
 /// The panel's color with a simple directional-light factor per face so the

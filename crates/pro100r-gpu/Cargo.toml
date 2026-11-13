@@ -1,0 +1,15 @@
+[package]
+name = "pro100r-gpu"
+version.workspace = true
+edition.workspace = true
+description = "wgpu renderer for pro100r: depth-correct offscreen 3D viewport"
+
+[dependencies]
+pro100r-core = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+
+[dev-dependencies]
+pollster = { workspace = true }

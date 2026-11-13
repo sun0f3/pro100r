@@ -17,6 +17,7 @@ pub mod files;
 pub mod heads_up;
 pub mod menu_bar;
 pub mod property_manager;
+pub mod render_mode;
 pub mod shell;
 pub mod startup;
 pub mod status_bar;

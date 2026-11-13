@@ -16,6 +16,7 @@
 Cargo.toml            workspace: crates/*, apps/*, xtask
 crates/pro100r-core/  geometry, document, scene description, io, theme (no UI toolkit)
 crates/pro100r-engine/ undo history, collision-aware movement (no UI toolkit)
+crates/pro100r-gpu/   wgpu renderer: offscreen 3D viewport, depth, lines, textures
 crates/pro100r-ui/    egui front end: app shell + components + ui_kit
 apps/pro100r/         the native binary (eframe window); examples/editor_preview
 xtask/                repository checks: crate layers, toolkit isolation, theme

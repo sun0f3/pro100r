@@ -8,6 +8,7 @@ description = "Native pro100r desktop application"
 pro100r-core = { workspace = true }
 pro100r-engine = { workspace = true }
 pro100r-ui = { workspace = true }
+pro100r-gpu = { workspace = true }
 eframe = { workspace = true }
 
 [dev-dependencies]

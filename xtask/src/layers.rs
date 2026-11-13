@@ -27,7 +27,8 @@ pub enum Class {
 pub const TABLE: &[(&str, Class)] = &[
     ("pro100r-core", Class::Layer(2)),
     ("pro100r-engine", Class::Layer(4)),
-    ("pro100r-ui", Class::Layer(5)),
+    ("pro100r-gpu", Class::Layer(5)),
+    ("pro100r-ui", Class::Layer(6)),
     ("pro100r", Class::Exempt),
     ("pro100r-xtask", Class::Exempt),
 ];
@@ -180,7 +181,7 @@ pub fn check(model: &Model) -> Vec<Violation> {
         // The direct rule does not see a toolkit reached through a shared
         // crate; the closure does.
         for reached in model.closure(package) {
-            if is_ui_crate(&reached) && !package.deps.contains(&reached) {
+            if is_ui_crate(&reached) && layer < UI_MIN_LAYER && !package.deps.contains(&reached) {
                 violations.push(Violation::ToolkitBelowUi {
                     package: package.name.clone(),
                     dep: reached,
@@ -385,6 +386,19 @@ mod tests {
                     if package == "pro100r-core" && dep == "egui"
             )),
             "expected a transitive toolkit violation, got {violations:?}"
+        );
+    }
+
+    #[test]
+    fn the_ui_layer_may_reach_a_toolkit_through_a_shared_crate() {
+        let violations = check(&model(&[
+            ("pro100r-core", &[]),
+            ("pro100r-gpu", &["pro100r-core", "wgpu"]),
+            ("pro100r-ui", &["pro100r-gpu", "egui"]),
+        ]));
+        assert!(
+            violations.is_empty(),
+            "the UI layer may reach wgpu through pro100r-gpu: {violations:?}"
         );
     }
 

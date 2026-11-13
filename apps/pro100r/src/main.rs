@@ -4,6 +4,9 @@ use pro100r_ui::app::StartupView;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        depth_buffer: 0,
+        multisampling: 1,
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 860.0])
             .with_min_inner_size([900.0, 600.0])
@@ -28,7 +31,10 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &eframe::egui::Context, frame: &mut eframe::Frame) {
+        if let Some(render_state) = frame.wgpu_render_state() {
+            pro100r_gpu::install(render_state);
+        }
         self.startup.ui(ctx);
     }
 }
