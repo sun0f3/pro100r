@@ -11,8 +11,9 @@ mod support;
 use egui::{Key, Modifiers, PointerButton, Pos2, Vec2};
 use pro100r_core::document::{Project, Room, View};
 use pro100r_core::geometry::Vec3;
-use pro100r_core::scene::describe::{SceneDescription, SceneOptions, ScenePrimitive};
+use pro100r_core::scene::options::SceneOptions;
 use pro100r_core::scene::pick::ActiveSurface;
+use pro100r_core::scene::render::RenderScene;
 use pro100r_core::theme::Tokens;
 use pro100r_engine::Engine;
 use pro100r_ui::app::shell::RootView;
@@ -91,20 +92,16 @@ fn the_scene_projects_inside_a_measured_viewport() {
     );
     let mut options = SceneOptions::new(h.app.state.engine.view());
     options.hover = h.app.hover;
-    let scene = SceneDescription::build(
+    let scene = RenderScene::build(
         h.app.state.engine.project(),
         &h.app.state.camera,
         &h.app.state.conflicts,
         &options,
     );
-    assert!(!scene.primitives.is_empty(), "the scene must not be empty");
+    assert!(!scene.room.is_empty(), "the room must not be empty");
     let mut span_y = (f64::MAX, f64::MIN);
-    for primitive in &scene.primitives {
-        let corners = match primitive {
-            ScenePrimitive::Quad { corners, .. } => corners.to_vec(),
-            ScenePrimitive::Line { from, to, .. } => vec![*from, *to],
-        };
-        for corner in corners {
+    for quad in &scene.room {
+        for corner in quad.corners {
             if let Some((_, y)) = h.app.state.camera.project(corner, size) {
                 span_y.0 = span_y.0.min(y);
                 span_y.1 = span_y.1.max(y);

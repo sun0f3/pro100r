@@ -161,50 +161,6 @@ impl Camera {
         (point - self.position()).dot(self.view_direction())
     }
 
-    /// Clips a polygon against the near plane. Points in front of the camera
-    /// survive; edges crossing the plane are cut at the intersection. The
-    /// result may be empty (the whole polygon is behind the camera).
-    ///
-    /// An orthographic projection has no near plane: the camera is a direction,
-    /// not a viewpoint, so geometry behind it still projects. This also keeps
-    /// standard views intact when zooming the camera inside the room.
-    pub fn clip_polygon_near(&self, points: &[Vec3]) -> Vec<Vec3> {
-        if points.is_empty() {
-            return Vec::new();
-        }
-        if self.is_orthographic() {
-            return points.to_vec();
-        }
-        let mut out: Vec<Vec3> = Vec::with_capacity(points.len() + 1);
-        let push = |point: Vec3, out: &mut Vec<Vec3>| {
-            if out
-                .last()
-                .is_none_or(|last| (point - *last).length() > 1e-9)
-            {
-                out.push(point);
-            }
-        };
-        for i in 0..points.len() {
-            let a = points[i];
-            let b = points[(i + 1) % points.len()];
-            let da = self.depth(a) - NEAR_DEPTH;
-            let db = self.depth(b) - NEAR_DEPTH;
-            if da >= 0.0 {
-                push(a, &mut out);
-            }
-            if (da >= 0.0) != (db >= 0.0) {
-                let t = da / (da - db);
-                push(a + (b - a) * t, &mut out);
-            }
-        }
-        // A segment's first and last point are the same edge; the closing
-        // intersection was already pushed at the start.
-        if out.len() > 1 && (out[0] - out[out.len() - 1]).length() <= 1e-9 {
-            out.pop();
-        }
-        out
-    }
-
     /// Moves the target in the camera's screen plane. `dx`/`dy` are in
     /// millimetres along the camera's right/up vectors.
     pub fn pan(&mut self, dx: f64, dy: f64) {
@@ -915,17 +871,6 @@ mod tests {
     }
 
     #[test]
-    fn clipping_cuts_a_polygon_crossing_the_near_plane() {
-        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
-        let camera = Camera::for_view(View::Front, &room, VIEWPORT);
-        let clipped = camera.clip_polygon_near(&[camera.position(), camera.target]);
-        assert_eq!(clipped.len(), 2, "the segment is cut at the near plane");
-        for point in clipped {
-            assert!(camera.depth(point) >= 0.0, "no point is behind the camera");
-        }
-    }
-
-    #[test]
     fn only_perspective_uses_a_perspective_projection() {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         for view in [
@@ -1037,8 +982,6 @@ mod tests {
                 "corner {corner:?} must stay projected"
             );
         }
-        let clipped = camera.clip_polygon_near(&corners);
-        assert_eq!(clipped.len(), 4, "orthographic views clip nothing");
     }
 
     #[test]

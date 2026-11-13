@@ -1,19 +1,10 @@
 //! The egui-wgpu bridge: install the renderer into the callback resources and
 //! add one paint callback per viewport frame.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use pro100r_core::scene::render::RenderScene;
 
 use crate::Renderer;
-
-static INSTALLED: AtomicBool = AtomicBool::new(false);
-
-/// Whether a renderer has been installed for this process.
-pub fn installed() -> bool {
-    INSTALLED.load(Ordering::Relaxed)
-}
 
 /// Creates the renderer once and puts it into `egui_wgpu`'s callback
 /// resources. Cheap to call every frame.
@@ -21,7 +12,6 @@ pub fn install(rs: &egui_wgpu::RenderState) -> bool {
     {
         let mut renderer = rs.renderer.write();
         if renderer.callback_resources.contains::<Renderer>() {
-            INSTALLED.store(true, Ordering::Relaxed);
             return true;
         }
         let samples = if rs
@@ -41,7 +31,6 @@ pub fn install(rs: &egui_wgpu::RenderState) -> bool {
             samples,
         ));
     }
-    INSTALLED.store(true, Ordering::Relaxed);
     true
 }
 

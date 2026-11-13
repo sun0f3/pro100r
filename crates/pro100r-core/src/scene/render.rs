@@ -1,19 +1,18 @@
 //! The GPU-facing scene: flat arrays of quads, panel instances and lines.
 //!
-//! This is the P1 replacement for the painter's [`super::describe`] primitives.
 //! It stays headless: no wgpu, no egui, just data that `pro100r-gpu` uploads.
-//! Room surfaces, grid and axes keep the painter's look; panels are instances
-//! of one cube; edges are depth-tested lines (thick lines arrive in P2).
+//! Room surfaces, grid and axes are unlit; panels are instances of one cube;
+//! edges are screen-space lines.
 
 use crate::collision::EngineConflictReport;
 use crate::document::{Panel, Project, View};
 use crate::geometry::{Aabb, Vec3};
 use crate::scene::camera::Camera;
 use crate::scene::contact::contact_patches;
-use crate::scene::describe::{
+use crate::scene::geometry::{
     axis_triad, conflict_region, shadow_quad, surface_grid, surface_quad, visible_box_edges,
-    SceneOptions, ScenePrimitive,
 };
+use crate::scene::options::SceneOptions;
 use crate::scene::pick::active_surfaces;
 use crate::theme::{scene, Tokens};
 
@@ -93,12 +92,12 @@ pub struct RenderScene {
     /// The viewport's background, as sRGB bytes.
     pub background: [u8; 4],
     /// The selection overlay colour (sRGB); the panel shader mixes it after
-    /// lighting, matching the painter's translucent fill.
+    /// lighting, matching the selection fill over the room.
     pub selection: [f32; 4],
 }
 
 impl RenderScene {
-    /// Builds the GPU scene from the same inputs the painter uses.
+    /// Builds the GPU scene from the document, camera and options.
     pub fn build(
         project: &Project,
         camera: &Camera,
@@ -120,16 +119,14 @@ impl RenderScene {
             }
         }
 
-        for primitive in axis_triad(&project.room, &surfaces) {
-            if let ScenePrimitive::Line {
-                from,
-                to,
-                color,
-                width,
-            } = primitive
-            {
-                lines.push(line(from, to, color, width, EdgeKind::Axis));
-            }
+        for axis in axis_triad(&project.room, &surfaces) {
+            lines.push(line(
+                axis.from,
+                axis.to,
+                axis.color,
+                axis.width,
+                EdgeKind::Axis,
+            ));
         }
 
         let mut panels = Vec::with_capacity(project.panels.len());
@@ -168,7 +165,7 @@ impl RenderScene {
                     lines.push(line(from, to, scene::CONFLICT, 2.0, EdgeKind::Conflict));
                 }
                 // The selected conflicting panel also shows the translucent
-                // red conflict region, exactly like the painter.
+                // red conflict region.
                 if selected {
                     if let Some(region) = conflict_region(index, panel, project, conflicts) {
                         for corners in box_face_quads(&region) {

@@ -1005,8 +1005,8 @@ fn linear_to_srgb(value: f32) -> f32 {
 }
 
 /// egui's `Color32::from_rgba_unmultiplied` premultiplies in linear space and
-/// stores gamma bytes; the painter then blends in gamma. Reproduce the final
-/// tone of a selection fill over the room so the GPU view matches.
+/// stores gamma bytes. Reproduce the final tone of a selection fill over the
+/// room.
 fn selection_fill(selection: [f32; 4]) -> [f32; 4] {
     let room = pro100r_core::theme::scene::ROOM;
     let alpha = selection[3].clamp(0.0, 1.0);

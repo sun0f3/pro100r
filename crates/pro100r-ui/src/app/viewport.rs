@@ -1,15 +1,15 @@
-//! The 3D viewport: paints the scene description and turns pointer input into
+//! The 3D viewport: places the wgpu scene callback and turns pointer input into
 //! camera and panel gestures.
 //!
 //! The viewport owns the whole window: the dockers hang over it (ADR-0001), so
 //! the scene is never clipped to the free area. What the dockers leave free
 //! only affects the camera's fit (see `ViewInsets`), never projection.
 
-use egui::{Color32, Context, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui};
+use egui::{Color32, Context, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
 use pro100r_core::document::{Axis, Panel};
 use pro100r_core::geometry::Vec3;
 use pro100r_core::scene::camera::Camera;
-use pro100r_core::scene::describe::{SceneDescription, SceneOptions, ScenePrimitive};
+use pro100r_core::scene::options::SceneOptions;
 use pro100r_core::scene::pick::{nearest_face, pick_panel_hit, pick_surface};
 use pro100r_core::scene::render::RenderScene;
 use pro100r_core::theme;
@@ -172,46 +172,20 @@ pub fn show(root: &mut RootView, ui: &mut Ui, input: ViewportInput<'_>) {
 
     let size = (rect.width() as f64, rect.height() as f64);
 
-    // The GPU path is the default once the app installed its renderer. The
-    // painter stays as the fallback for tests and for `PRO100R_PAINTER=1`.
-    if !crate::app::render_mode::painter_forced() && pro100r_gpu::installed() {
-        let scene = RenderScene::build(
-            root.state.engine.project(),
-            &camera,
-            &root.state.conflicts,
-            &options,
-        );
-        let painter = ui.painter_at(rect);
-        painter.add(pro100r_gpu::egui_wgpu::Callback::new_paint_callback(
-            rect,
-            pro100r_gpu::ViewportCallback::new(rect, scene),
-        ));
-        paint_handles(&painter, &handles, &camera, rect, size);
-        if root.state.arming_add_panel {
-            painter.rect_stroke(
-                rect,
-                0.0,
-                Stroke::new(2.0_f32, crate::ui_kit::highlight()),
-                StrokeKind::Inside,
-            );
-        }
-        apply_input(root, &ctx, rect, size, &blocked_at);
-        return;
-    }
-
-    let scene = SceneDescription::build(
+    let scene = RenderScene::build(
         root.state.engine.project(),
         &camera,
         &root.state.conflicts,
         &options,
     );
-
-    // Paint the scene: every quad becomes a filled polygon, every line a
-    // stroke. Polygons are clipped against the camera's near plane first, so a
-    // wall or panel crossing the camera does not vanish.
     let painter = ui.painter_at(rect);
+    // The fill is the colour behind the offscreen target and the only scene
+    // pixel work in headless UI tests, where no GPU callback runs.
     painter.rect_filled(rect, 0.0, crate::ui_kit::rgb(Tokens::get().space));
-    paint_scene(&painter, &scene, &camera, rect, size);
+    painter.add(pro100r_gpu::egui_wgpu::Callback::new_paint_callback(
+        rect,
+        pro100r_gpu::ViewportCallback::new(rect, scene),
+    ));
     paint_handles(&painter, &handles, &camera, rect, size);
     if root.state.arming_add_panel {
         painter.rect_stroke(
@@ -570,69 +544,6 @@ fn update_hover(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
         .map(|hit| hit.index);
     if hovered != root.hover {
         root.hover = hovered;
-    }
-}
-
-/// Paints every primitive of the scene description.
-fn paint_scene(
-    painter: &egui::Painter,
-    scene: &SceneDescription,
-    camera: &Camera,
-    rect: Rect,
-    size: (f64, f64),
-) {
-    for primitive in &scene.primitives {
-        match primitive {
-            ScenePrimitive::Quad { corners, color } => {
-                let clipped = camera.clip_polygon_near(corners);
-                if clipped.len() < 3 {
-                    continue;
-                }
-                let mut points = Vec::with_capacity(clipped.len());
-                let mut all_visible = true;
-                for corner in &clipped {
-                    match camera.project(*corner, size) {
-                        Some((x, y)) => points.push(rect.min + egui::vec2(x as f32, y as f32)),
-                        None => {
-                            all_visible = false;
-                            break;
-                        }
-                    }
-                }
-                if !all_visible {
-                    continue;
-                }
-                painter.add(Shape::convex_polygon(
-                    points,
-                    scene_color(color),
-                    Stroke::NONE,
-                ));
-            }
-            ScenePrimitive::Line {
-                from,
-                to,
-                color,
-                width,
-            } => {
-                let clipped = camera.clip_polygon_near(&[*from, *to]);
-                if clipped.len() != 2 {
-                    continue;
-                }
-                let (Some(a), Some(b)) = (
-                    camera.project(clipped[0], size),
-                    camera.project(clipped[1], size),
-                ) else {
-                    continue;
-                };
-                painter.line_segment(
-                    [
-                        rect.min + egui::vec2(a.0 as f32, a.1 as f32),
-                        rect.min + egui::vec2(b.0 as f32, b.1 as f32),
-                    ],
-                    Stroke::new(*width, scene_color(color)),
-                );
-            }
-        }
     }
 }
 

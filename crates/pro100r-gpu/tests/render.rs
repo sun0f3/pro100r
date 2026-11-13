@@ -7,7 +7,7 @@ use pro100r_core::collision::EngineConflictReport;
 use pro100r_core::document::{Orientation, Panel, Project, Room, View};
 use pro100r_core::geometry::Vec3;
 use pro100r_core::scene::camera::{Camera, VIEWPORT};
-use pro100r_core::scene::describe::SceneOptions;
+use pro100r_core::scene::options::SceneOptions;
 use pro100r_core::scene::render::{
     ContactDraw, EdgeKind, EdgeSegment, PanelInstance, Quad, RenderScene,
 };

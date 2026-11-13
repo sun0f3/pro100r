@@ -18,4 +18,10 @@ egui-wgpu = "0.31"
 wgpu = "24"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
-eframe = { version = "0.31", features = ["wgpu"] }
+eframe = { version = "0.31", default-features = false, features = [
+    "wgpu",
+    "default_fonts",
+    "accesskit",
+    "wayland",
+    "x11",
+] }

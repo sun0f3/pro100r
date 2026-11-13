@@ -8,6 +8,6 @@
 mod callback;
 mod renderer;
 
-pub use callback::{install, installed, ViewportCallback};
+pub use callback::{install, ViewportCallback};
 pub use egui_wgpu;
 pub use renderer::Renderer;

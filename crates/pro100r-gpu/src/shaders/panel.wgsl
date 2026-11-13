@@ -1,5 +1,5 @@
 // Panel instances: one cube, one instance per panel. Shading deliberately
-// matches the painter's per-face factor in sRGB so P1 is a visual no-op.
+// matches the flat per-face factor used by the UI.
 // Decor 1 samples the procedural wood texture; the panel colour tints it.
 
 struct Uniforms {
@@ -100,7 +100,7 @@ fn vs(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     let wood = textureSample(wood_texture, wood_sampler, in.uv);
     // The texture is sRGB, so sampling returns linear; the rest of this
-    // shader works in gamma space like the painter.
+    // shader works in gamma space.
     let tint = select(vec3<f32>(1.0), linear_to_srgb(wood.rgb), in.decor == 1u);
 
     let normal = normalize(in.normal);
@@ -108,7 +108,7 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     let factor = 0.55 + 0.45 * abs(dot(normal, light));
     var color = in.color.rgb * tint * factor;
     if ((in.flags & 1u) != 0u) {
-        // The painter draws the selection as a 30 % fill over the room; the
+        // The selection is a 30 % fill over the room; the
         // CPU premultiplies it the way egui does, in linear space.
         color = u.selection_fill.rgb;
     }

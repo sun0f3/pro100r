@@ -1,4 +1,4 @@
-//! The pro100r domain: geometry, document, scene description and project files.
+//! The pro100r domain: geometry, document, GPU scene data and project files.
 //!
 //! Nothing here knows a UI toolkit. The crate is the bottom of the workspace:
 //! it depends on `serde` only, and the `xtask` layer check enforces that.
