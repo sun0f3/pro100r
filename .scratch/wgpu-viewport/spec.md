@@ -103,8 +103,28 @@
   - Скриншот: `docs/screenshots/wgpu-contacts.png`.
   - Проверено: `cargo test`, `cargo xtask`, clippy, fmt — зелёные.
 
-- **P3b (опционально) / P4 — next:** AO Off/Low/High, затем `Panel.decor`,
-  wood texture и палитра «Дерево».
+- **P4 — done (2026-11-13).**
+  - `Panel.decor: u8` (`0` flat, `1` wood); `PanelFile.decor` с
+    `#[serde(default)]`, `SCHEMA_VERSION` остаётся 1. Старый JSON без поля
+    открывается как flat.
+  - `crates/pro100r-core/src/decor.rs`: бесшовная процедурная sRGB-текстура
+    256×256, волокно вдоль U, `tile_mm = [1200, 600]`, mip-цепочка до 1×1.
+  - UV: большие грани — length × width, боковые — length × thickness, торцы —
+    width × thickness; волокно вдоль length при всех `Orientation`.
+  - GPU: текстура `Rgba8UnormSrgb`, mip + анизотропия 8, `Repeat`, Linear;
+    цвет панели — tint. Flat-декор не сэмплит (белый tint).
+  - PropertyManager: ряд Decor с кнопкой Flat и плиткой Wood; превью строится
+    из **тех же байтов**, что грузит GPU, и тонируется цветом панели.
+  - Пример: отдельная wood-панель на полу плюс stacked-пара с контактом.
+  - Тесты: непрозрачность/бесшовность/направление волокна/ mips текстуры,
+    UV для больших/боковых/торцевых граней и повёрнутых ориентаций, IO
+    roundtrip и старый JSON без `decor`, UI-переключение декора.
+  - Скриншоты: `docs/screenshots/wgpu-wood.png`,
+    `docs/screenshots/wgpu-wood-palette.png`.
+  - Проверено: `cargo test`, `cargo xtask`, clippy, fmt — зелёные.
+
+- **P5 — next:** удалить painter/`paint_order`, painter-fallback и лишний
+  `glow`; ADR-0010, GLOSSARY, финальные тесты и скриншоты.
 
 ## Архитектура (кратко)
 
