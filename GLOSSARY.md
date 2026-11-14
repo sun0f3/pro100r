@@ -12,7 +12,11 @@ The finite axis-aligned volume in which panels are designed. It has width, depth
 
 ## Active surface
 
-One of the room surfaces currently visible to the camera and painted by the scene. Active surfaces are clickable locations for adding a panel. In perspective view, exactly three surfaces are active; in a standard view, exactly one is active. The near walls are never active, so the scene never shows more than three room surfaces. When the camera looks upward, the ceiling replaces the floor. The rule is recorded in ADR-0002.
+One of the room surfaces the user works on. Active surfaces are the clickable locations for adding a panel, and they drive panel placement, shadow footprints, the main surface and the axis triad. In perspective view exactly three surfaces are active (the far wall on each axis); in a standard view exactly one is active. The near walls are never active. When the camera looks upward, the ceiling replaces the floor. The rule is recorded in ADR-0002.
+
+## Painted surface
+
+One of the room surfaces the viewport draws. A surface is painted when the camera is on its inside, i.e. we see the face the room shows us; a face seen from outside is hidden. In perspective the three far faces are painted when the camera stands outside the room on all three axes, and the near walls and the ceiling join them once the camera is inside the room's footprint (up to all six from inside). A standard view paints exactly the surface it looks at. A painted surface is not necessarily active: only active surfaces are clickable. The rule is recorded in ADR-0002.
 
 ## Main surface
 

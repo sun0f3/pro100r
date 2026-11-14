@@ -13,7 +13,7 @@ use crate::scene::geometry::{
     axis_triad, conflict_region, shadow_quad, surface_grid, surface_quad, visible_box_edges,
 };
 use crate::scene::options::SceneOptions;
-use crate::scene::pick::active_surfaces;
+use crate::scene::pick::{active_surfaces, painted_surfaces};
 use crate::theme::{scene, Tokens};
 
 /// A coloured quad, wound counter-clockwise seen from its front.
@@ -75,7 +75,7 @@ pub struct ContactDraw {
 /// Everything one GPU frame needs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderScene {
-    /// Visible room surfaces (ADR-0002).
+    /// Painted room surfaces (ADR-0002).
     pub room: Vec<Quad>,
     /// Panels as cube instances.
     pub panels: Vec<PanelInstance>,
@@ -105,7 +105,10 @@ impl RenderScene {
         options: &SceneOptions,
     ) -> RenderScene {
         let room_bounds = project.room.bounds();
-        let surfaces = active_surfaces(options.view, camera);
+        // The working set stays the three far surfaces; the painted set follows
+        // the eye: a face is drawn only when we see its inside (ADR-0002).
+        let working = active_surfaces(options.view, camera);
+        let surfaces = painted_surfaces(options.view, camera, &project.room);
 
         let mut room = Vec::with_capacity(surfaces.len());
         let mut lines = Vec::new();
@@ -119,7 +122,7 @@ impl RenderScene {
             }
         }
 
-        for axis in axis_triad(&project.room, &surfaces) {
+        for axis in axis_triad(&project.room, &working) {
             lines.push(line(
                 axis.from,
                 axis.to,
@@ -187,7 +190,7 @@ impl RenderScene {
         if options.shadows && options.view == View::Perspective {
             if let Some(index) = options.selection.last() {
                 if let Some(panel) = project.panels.get(*index) {
-                    for surface in &surfaces {
+                    for surface in &working {
                         if let Some(corners) = shadow_quad(panel, *surface, &room_bounds) {
                             decals.push(Quad {
                                 corners,
@@ -357,7 +360,11 @@ mod tests {
     fn the_scene_has_room_panels_and_edges() {
         let project = project();
         let scene = rendered(&project, &SceneOptions::new(View::Perspective));
-        assert_eq!(scene.room.len(), 3, "three far surfaces in perspective");
+        assert_eq!(
+            scene.room.len(),
+            3,
+            "the room paints the three faces it shows from inside"
+        );
         assert_eq!(scene.panels.len(), 1);
         assert_eq!(
             scene
@@ -379,6 +386,99 @@ mod tests {
         assert!(scene.decals.is_empty(), "no shadows without the option");
         assert!(scene.contacts.is_empty(), "Selected with no selection");
         assert!(scene.bounds.contains(&project.panels[0].aabb()));
+    }
+
+    #[test]
+    fn the_perspective_room_hides_the_faces_seen_from_outside() {
+        let project = project();
+        let scene = rendered(&project, &SceneOptions::new(View::Perspective));
+        let (min, max) = (project.room.bounds().min, project.room.bounds().max);
+        let has_quad_on = |axis: usize, plane: f64| {
+            scene.room.iter().any(|quad| {
+                quad.corners
+                    .iter()
+                    .all(|corner| (corner.component(axis) - plane).abs() < 1e-3)
+            })
+        };
+        assert!(has_quad_on(0, min.x), "the left wall is seen from inside");
+        assert!(has_quad_on(1, max.y), "the front wall is seen from inside");
+        assert!(has_quad_on(2, min.z), "the floor is seen from inside");
+        assert!(
+            !has_quad_on(0, max.x),
+            "the right wall is seen from outside and must be hidden"
+        );
+        assert!(
+            !has_quad_on(2, max.z),
+            "the ceiling is seen from outside and must be hidden"
+        );
+        assert!(
+            !has_quad_on(1, min.y),
+            "the back wall is seen from outside and must be hidden"
+        );
+    }
+
+    #[test]
+    fn the_perspective_room_paints_the_right_wall_and_the_ceiling_from_inside() {
+        let project = project();
+        // An eye inside the room's footprint: between the side walls and below
+        // the ceiling. The room's right wall and ceiling then show their insides.
+        let mut camera = Camera::for_view(View::Perspective, &project.room, (1000.0, 800.0));
+        camera.target = Vec3::new(2000.0, 1500.0, 1200.0);
+        camera.distance = 2500.0;
+        let scene = RenderScene::build(
+            &project,
+            &camera,
+            &EngineConflictReport::default(),
+            &SceneOptions::new(View::Perspective),
+        );
+        let max = project.room.bounds().max;
+        let has_quad_on = |axis: usize, plane: f64| {
+            scene.room.iter().any(|quad| {
+                quad.corners
+                    .iter()
+                    .all(|corner| (corner.component(axis) - plane).abs() < 1e-3)
+            })
+        };
+        assert!(
+            has_quad_on(0, max.x),
+            "the right wall is seen from inside and must be painted"
+        );
+        assert!(
+            has_quad_on(2, max.z),
+            "the ceiling is seen from inside and must be painted"
+        );
+        assert_eq!(scene.room.len(), 5);
+    }
+
+    #[test]
+    fn a_standard_view_paints_only_its_wall() {
+        let project = project();
+        let camera = Camera::for_view(View::Front, &project.room, (1000.0, 800.0));
+        let scene = RenderScene::build(
+            &project,
+            &camera,
+            &EngineConflictReport::default(),
+            &SceneOptions::new(View::Front),
+        );
+        assert_eq!(scene.room.len(), 1, "a standard view paints one wall");
+    }
+
+    #[test]
+    fn the_axis_triad_stays_at_the_working_corner() {
+        let project = project();
+        let scene = rendered(&project, &SceneOptions::new(View::Perspective));
+        let starts: Vec<[f32; 3]> = scene
+            .lines
+            .iter()
+            .filter(|line| line.kind == EdgeKind::Axis)
+            .map(|line| line.from)
+            .collect();
+        assert_eq!(starts.len(), 3);
+        let corner = [0.0, project.room.depth as f32, 0.0];
+        assert!(
+            starts.iter().all(|start| *start == corner),
+            "the triad belongs to the active far surfaces, not the painted near walls: {starts:?}"
+        );
     }
 
     #[test]

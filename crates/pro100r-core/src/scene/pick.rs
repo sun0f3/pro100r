@@ -114,6 +114,46 @@ pub fn active_surfaces(view: View, camera: &Camera) -> Vec<ActiveSurface> {
     }
 }
 
+/// Every room surface, in a stable order.
+const ALL_SURFACES: [ActiveSurface; 6] = [
+    ActiveSurface::Floor,
+    ActiveSurface::Ceiling,
+    ActiveSurface::Left,
+    ActiveSurface::Right,
+    ActiveSurface::Front,
+    ActiveSurface::Back,
+];
+
+/// The room surfaces the viewport paints, in a stable order.
+///
+/// A standard view paints the single surface it looks at. Perspective paints a
+/// surface when the camera is on its inside: we draw the face the room shows
+/// us, never its back. A wall or the ceiling seen from outside is hidden
+/// (ADR-0002). The rule is per face, so it gives three surfaces from outside
+/// the room and more — up to all six — when the camera is inside.
+///
+/// The painted set can be wider than [`active_surfaces`]: the near faces are
+/// drawn when the camera is inside them, but only the active (far) surfaces are
+/// clickable and carry panel placement, shadow footprints and the axis triad.
+pub fn painted_surfaces(view: View, camera: &Camera, room: &Room) -> Vec<ActiveSurface> {
+    match view {
+        View::Perspective => ALL_SURFACES
+            .into_iter()
+            .filter(|surface| camera_sees_the_inside(*surface, camera, room))
+            .collect(),
+        _ => active_surfaces(view, camera),
+    }
+}
+
+/// True when the camera lies on the room's side of the surface's plane, so we
+/// look at the surface's inside face. A face seen from outside is hidden, and
+/// a face the camera stands exactly on counts as outside.
+fn camera_sees_the_inside(surface: ActiveSurface, camera: &Camera, room: &Room) -> bool {
+    let (axis, plane) = surface.plane(room);
+    let inside = surface.inward_normal().component(axis);
+    (camera.position().component(axis) - plane) * inside > 0.0
+}
+
 /// The angle, in degrees, between the surface's outward normal and the
 /// camera's view direction. The visible surfaces lie on the far side of the
 /// room, so their outward normal points out of the room interior — roughly
@@ -521,6 +561,92 @@ mod tests {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         let camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
         assert_eq!(active_surfaces(View::Perspective, &camera).len(), 3);
+    }
+
+    #[test]
+    fn a_perspective_view_paints_the_faces_seen_from_inside_the_room() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        // The default camera stands outside the room on +X, -Y, +Z: it sees the
+        // inside of the far faces only. The right wall, the back wall and the
+        // ceiling are all seen from outside, so they are not painted.
+        assert_eq!(
+            painted_surfaces(View::Perspective, &camera, &room),
+            vec![
+                ActiveSurface::Floor,
+                ActiveSurface::Left,
+                ActiveSurface::Front
+            ]
+        );
+    }
+
+    #[test]
+    fn a_standard_view_paints_only_the_surface_it_looks_at() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let camera = Camera::for_view(View::Front, &room, VIEWPORT);
+        assert_eq!(
+            painted_surfaces(View::Front, &camera, &room),
+            vec![ActiveSurface::Front]
+        );
+    }
+
+    #[test]
+    fn the_right_wall_and_the_ceiling_appear_when_the_camera_is_inside() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        // Move the eye inside the room's footprint: between the side walls and
+        // below the ceiling, just outside the back wall. Their inside faces now
+        // face the camera, so the room's right wall and ceiling are painted.
+        camera.target = Vec3::new(2000.0, 1500.0, 1200.0);
+        camera.distance = 2500.0;
+        assert!(camera.position().x < room.width);
+        assert!(camera.position().z < room.height);
+        let painted = painted_surfaces(View::Perspective, &camera, &room);
+        assert!(
+            painted.contains(&ActiveSurface::Right),
+            "the right wall is seen from inside"
+        );
+        assert!(
+            painted.contains(&ActiveSurface::Ceiling),
+            "the ceiling is seen from inside"
+        );
+        assert!(
+            !painted.contains(&ActiveSurface::Back),
+            "the back wall is seen from outside"
+        );
+        assert_eq!(painted.len(), 5);
+    }
+
+    #[test]
+    fn a_camera_above_the_ceiling_hides_the_ceiling() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        camera.target = room.bounds().center();
+        camera.distance = 9000.0;
+        assert!(camera.position().z > room.height);
+        let painted = painted_surfaces(View::Perspective, &camera, &room);
+        assert!(
+            !painted.contains(&ActiveSurface::Ceiling),
+            "a ceiling seen from outside is hidden"
+        );
+        assert!(
+            !painted.contains(&ActiveSurface::Right),
+            "a wall seen from outside is hidden"
+        );
+        assert!(painted.contains(&ActiveSurface::Floor));
+    }
+
+    #[test]
+    fn an_interior_camera_paints_every_room_surface() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut camera = Camera::for_view(View::Perspective, &room, VIEWPORT);
+        camera.target = room.bounds().center();
+        camera.distance = 100.0;
+        assert_eq!(
+            painted_surfaces(View::Perspective, &camera, &room).len(),
+            6,
+            "inside the room every face shows its inside"
+        );
     }
 
     #[test]
