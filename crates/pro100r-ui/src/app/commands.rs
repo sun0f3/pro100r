@@ -26,6 +26,8 @@ pub enum CommandId {
     EditUndo,
     EditRedo,
     EditDelete,
+    GroupPanels,
+    UngroupPanels,
     PanelAdd,
     MoveForward,
     MoveBackward,
@@ -71,6 +73,8 @@ impl CommandId {
         CommandId::EditUndo,
         CommandId::EditRedo,
         CommandId::EditDelete,
+        CommandId::GroupPanels,
+        CommandId::UngroupPanels,
         CommandId::PanelAdd,
         CommandId::MoveForward,
         CommandId::MoveBackward,
@@ -103,6 +107,8 @@ impl CommandId {
             CommandId::EditUndo => "edit.undo",
             CommandId::EditRedo => "edit.redo",
             CommandId::EditDelete => "edit.delete",
+            CommandId::GroupPanels => "edit.group",
+            CommandId::UngroupPanels => "edit.ungroup",
             CommandId::PanelAdd => "panel.add",
             CommandId::MoveForward => "panel.move-forward",
             CommandId::MoveBackward => "panel.move-backward",
@@ -136,6 +142,8 @@ impl CommandId {
             CommandId::EditUndo => "Undo",
             CommandId::EditRedo => "Redo",
             CommandId::EditDelete => "Delete Panel",
+            CommandId::GroupPanels => "Group Panels",
+            CommandId::UngroupPanels => "Ungroup Panels",
             CommandId::PanelAdd => "Add Panel",
             CommandId::MoveForward => "Forward",
             CommandId::MoveBackward => "Back",
@@ -169,6 +177,8 @@ impl CommandId {
             CommandId::EditUndo => Some("⌘Z"),
             CommandId::EditRedo => Some("⇧⌘Z"),
             CommandId::EditDelete => Some("⌫"),
+            CommandId::GroupPanels => Some("⌘G"),
+            CommandId::UngroupPanels => Some("⇧⌘G"),
             CommandId::ModeToggle => Some("I"),
             CommandId::Fullscreen => Some("F11"),
             _ => None,
@@ -182,7 +192,11 @@ impl CommandId {
             | CommandId::FileOpen
             | CommandId::FileSave
             | CommandId::FileSaveAs => Group::File,
-            CommandId::EditUndo | CommandId::EditRedo | CommandId::EditDelete => Group::Edit,
+            CommandId::EditUndo
+            | CommandId::EditRedo
+            | CommandId::EditDelete
+            | CommandId::GroupPanels
+            | CommandId::UngroupPanels => Group::Edit,
             CommandId::PanelAdd => Group::Panels,
             CommandId::MoveForward
             | CommandId::MoveBackward
@@ -212,6 +226,13 @@ pub fn enabled(command: CommandId, state: &AppState) -> bool {
     match command {
         CommandId::EditUndo => state.engine.can_undo(),
         CommandId::EditRedo => state.engine.can_redo(),
+        CommandId::GroupPanels => state.selection_count() >= 2,
+        CommandId::UngroupPanels => state.selected_indices().iter().any(|index| {
+            state
+                .engine
+                .panel(*index)
+                .is_some_and(|panel| panel.group.is_some())
+        }),
         CommandId::EditDelete
         | CommandId::MoveForward
         | CommandId::MoveBackward
@@ -257,6 +278,12 @@ pub fn run(command: CommandId, root: &mut RootView) -> bool {
         CommandId::EditUndo => root.undo(),
         CommandId::EditRedo => root.redo(),
         CommandId::EditDelete => root.delete_selected(),
+        CommandId::GroupPanels => {
+            root.group_selected();
+        }
+        CommandId::UngroupPanels => {
+            root.ungroup_selected();
+        }
         CommandId::PanelAdd => root.toggle_add_panel(),
         CommandId::MoveForward => root.move_selected(MoveDirection::Forward),
         CommandId::MoveBackward => root.move_selected(MoveDirection::Backward),
@@ -314,6 +341,8 @@ pub const RIBBON: &[RibbonTab] = &[
                 label: "Edit",
                 commands: &[
                     CommandId::EditDelete,
+                    CommandId::GroupPanels,
+                    CommandId::UngroupPanels,
                     CommandId::EditUndo,
                     CommandId::EditRedo,
                 ],
@@ -389,7 +418,10 @@ pub fn menus(state: &AppState) -> Vec<ui_kit_menu::Menu> {
             .item(item(CommandId::EditUndo))
             .item(item(CommandId::EditRedo))
             .separator()
-            .item(item(CommandId::EditDelete)),
+            .item(item(CommandId::EditDelete))
+            .separator()
+            .item(item(CommandId::GroupPanels))
+            .item(item(CommandId::UngroupPanels)),
         ui_kit_menu::Menu::new("View")
             .item(item(CommandId::ViewPerspective))
             .item(item(CommandId::ViewFront))

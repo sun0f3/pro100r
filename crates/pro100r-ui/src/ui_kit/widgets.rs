@@ -216,6 +216,39 @@ pub fn eye_toggle(ui: &mut Ui, id: &str, hidden: bool) -> Response {
     response
 }
 
+/// The disclosure triangle of a foldable tree row: pointing down when the row
+/// is expanded, right when it is collapsed.
+pub fn disclosure(ui: &mut Ui, id: &str, expanded: bool) -> Response {
+    let t = Tokens::get();
+    let extent = t.control_h - t.space_1;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(extent), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(t.radius_sm as u8), rgb(t.raised));
+        }
+        let centre = rect.center();
+        let radius = extent * 0.22;
+        let points = if expanded {
+            vec![
+                centre + egui::vec2(-radius, -radius * 0.5),
+                centre + egui::vec2(radius, -radius * 0.5),
+                centre + egui::vec2(0.0, radius * 0.6),
+            ]
+        } else {
+            vec![
+                centre + egui::vec2(-radius * 0.5, -radius),
+                centre + egui::vec2(-radius * 0.5, radius),
+                centre + egui::vec2(radius * 0.6, 0.0),
+            ]
+        };
+        ui.painter()
+            .add(egui::Shape::convex_polygon(points, ink(), Stroke::NONE));
+    }
+    registry::publish(id, rect);
+    response
+}
+
 /// A full-width row of the design tree. `active` paints the selection,
 /// `muted` dims a temporarily hidden panel's name.
 pub fn tree_row(ui: &mut Ui, id: &str, label: &str, active: bool, muted: bool) -> Response {

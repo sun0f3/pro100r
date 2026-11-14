@@ -1,5 +1,8 @@
+use std::collections::BTreeSet;
+
 use crate::command::{Command, EditKind, History, PanelChange};
-use pro100r_core::document::{CollisionMode, Panel, Project, View};
+use pro100r_core::document::{CollisionMode, Group, GroupId, Panel, Project, View};
+use pro100r_core::geometry::Aabb;
 
 /// The engine: owns the live document — the project, the current view, and
 /// the collision mode — and every edit goes through it as a `Command`.
@@ -43,6 +46,31 @@ impl Engine {
         self.project.panels.get(index)
     }
 
+    /// The project's groups, in document order.
+    pub fn groups(&self) -> &[Group] {
+        &self.project.groups
+    }
+
+    /// The group with this id, if the project has it.
+    pub fn group(&self, id: GroupId) -> Option<&Group> {
+        self.project.group(id)
+    }
+
+    /// The group of the panel at `index`, if it is grouped.
+    pub fn group_of(&self, index: usize) -> Option<GroupId> {
+        self.project.panels.get(index).and_then(|panel| panel.group)
+    }
+
+    /// The panel indices that belong to `id`, in document order.
+    pub fn group_members(&self, id: GroupId) -> Vec<usize> {
+        self.project.group_members(id)
+    }
+
+    /// The box describing the group: the union of its members' boxes.
+    pub fn group_aabb(&self, id: GroupId) -> Option<Aabb> {
+        self.project.group_aabb(id)
+    }
+
     pub fn view(&self) -> View {
         self.view
     }
@@ -63,14 +91,14 @@ impl Engine {
 
     /// Applies the command and records it in history.
     pub fn apply(&mut self, command: Command) {
-        command.apply(&mut self.project.panels);
+        command.apply(&mut self.project);
         self.history.push(command);
     }
 
     pub fn undo(&mut self) -> bool {
         match self.history.undo() {
             Some(cmd) => {
-                cmd.invert().apply(&mut self.project.panels);
+                cmd.invert().apply(&mut self.project);
                 true
             }
             None => false,
@@ -80,7 +108,7 @@ impl Engine {
     pub fn redo(&mut self) -> bool {
         match self.history.redo() {
             Some(cmd) => {
-                cmd.apply(&mut self.project.panels);
+                cmd.apply(&mut self.project);
                 true
             }
             None => false,
@@ -110,6 +138,146 @@ impl Engine {
         };
         self.project.panels.remove(index);
         self.history.push(Command::DeletePanel { index, panel });
+        true
+    }
+
+    /// Removes several panels as one undoable action. `indices` may repeat or
+    /// be out of range; only valid, unique indices are used. Returns false when
+    /// none are valid.
+    pub fn delete_panels(&mut self, indices: &[usize]) -> bool {
+        let mut selected: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|index| *index < self.project.panels.len())
+            .collect();
+        selected.sort_unstable();
+        selected.dedup();
+        if selected.is_empty() {
+            return false;
+        }
+        let panels = selected
+            .into_iter()
+            .map(|index| (index, self.project.panels[index].clone()))
+            .collect();
+        self.apply(Command::DeletePanels { panels });
+        true
+    }
+
+    /// Puts the selected panels into a new group named `name`.
+    ///
+    /// A panel can belong to one group at a time, so selection members that
+    /// were already grouped move to the new group; groups left with no
+    /// members are removed in the same command, so undo restores everything.
+    /// Selecting exactly the members of an existing group is a no-op and
+    /// returns that group's id. Returns `None` when fewer than two valid
+    /// panels are selected.
+    pub fn group_panels(&mut self, indices: &[usize], name: impl Into<String>) -> Option<GroupId> {
+        let mut selected: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|index| *index < self.project.panels.len())
+            .collect();
+        selected.sort_unstable();
+        selected.dedup();
+        if selected.len() < 2 {
+            return None;
+        }
+
+        if let Some(existing) = self.project.panels[selected[0]].group {
+            if self.project.group_members(existing) == selected {
+                return Some(existing);
+            }
+        }
+
+        let id = GroupId::new(
+            self.project
+                .groups
+                .iter()
+                .map(|group| group.id.get())
+                .max()
+                .unwrap_or(0)
+                + 1,
+        );
+        let group = Group::new(id, name);
+
+        let mut changes = Vec::new();
+        let mut old_groups = BTreeSet::new();
+        for &index in &selected {
+            let before = self.project.panels[index].clone();
+            if let Some(old) = before.group {
+                if old != id {
+                    old_groups.insert(old);
+                }
+            }
+            let mut after = before.clone();
+            after.group = Some(id);
+            if before != after {
+                changes.push(PanelChange {
+                    index,
+                    before,
+                    after,
+                });
+            }
+        }
+
+        // A group that loses its last member disappears with the action; the
+        // command carries it so undo can put it back.
+        let removed_groups: Vec<Group> = old_groups
+            .into_iter()
+            .filter(|old| {
+                !self
+                    .project
+                    .panels
+                    .iter()
+                    .enumerate()
+                    .any(|(index, panel)| !selected.contains(&index) && panel.group == Some(*old))
+            })
+            .filter_map(|old| self.project.group(old).cloned())
+            .collect();
+
+        self.apply(Command::GroupPanels {
+            changes,
+            added_groups: vec![group],
+            removed_groups,
+        });
+        Some(id)
+    }
+
+    /// Dissolves every group touched by `indices`: all members of those
+    /// groups become ungrouped, and the group entities are removed in one
+    /// undoable action. Returns false when no selected panel is grouped.
+    pub fn ungroup_panels(&mut self, indices: &[usize]) -> bool {
+        let groups: BTreeSet<GroupId> = indices
+            .iter()
+            .filter_map(|index| self.project.panels.get(*index))
+            .filter_map(|panel| panel.group)
+            .collect();
+        if groups.is_empty() {
+            return false;
+        }
+
+        let mut changes = Vec::new();
+        for (index, panel) in self.project.panels.iter().enumerate() {
+            if panel.group.is_some_and(|id| groups.contains(&id)) {
+                let before = panel.clone();
+                let mut after = before.clone();
+                after.group = None;
+                changes.push(PanelChange {
+                    index,
+                    before,
+                    after,
+                });
+            }
+        }
+        let removed_groups: Vec<Group> = groups
+            .iter()
+            .filter_map(|id| self.project.group(*id).cloned())
+            .collect();
+        self.apply(Command::GroupPanels {
+            changes,
+            added_groups: Vec::new(),
+            removed_groups,
+        });
         true
     }
 
@@ -303,5 +471,101 @@ mod tests {
     fn undo_returns_false_when_there_is_nothing_to_undo() {
         let mut e = engine();
         assert!(!e.undo());
+    }
+
+    fn two_panels() -> Engine {
+        let mut e = engine();
+        e.add_panel(Panel::new(
+            Vec3::new(1000.0, 1000.0, 500.0),
+            Orientation::LengthAlongX,
+        ));
+        e.add_panel(Panel::new(
+            Vec3::new(2000.0, 1000.0, 500.0),
+            Orientation::LengthAlongX,
+        ));
+        e
+    }
+
+    #[test]
+    fn grouping_selected_panels_creates_a_group_and_undo_removes_it() {
+        let mut e = two_panels();
+        let id = e.group_panels(&[0, 1], "Frame").expect("two panels group");
+
+        assert_eq!(e.groups().len(), 1);
+        assert_eq!(e.group(id).map(|group| group.name.as_str()), Some("Frame"));
+        assert_eq!(e.group_members(id), vec![0, 1]);
+        assert_eq!(e.panel(0).unwrap().group, Some(id));
+        assert_eq!(e.panel(1).unwrap().group, Some(id));
+
+        assert!(e.undo());
+        assert!(e.groups().is_empty(), "undo removes the group entity");
+        assert!(e.panel(0).unwrap().group.is_none());
+        assert!(e.panel(1).unwrap().group.is_none());
+
+        assert!(e.redo());
+        assert_eq!(e.group_members(id), vec![0, 1]);
+    }
+
+    #[test]
+    fn grouping_exactly_an_existing_group_is_a_no_op() {
+        let mut e = two_panels();
+        let id = e.group_panels(&[0, 1], "Frame").unwrap();
+        let before = e.can_undo();
+        assert_eq!(e.group_panels(&[1, 0], "Other"), Some(id));
+        assert_eq!(e.groups().len(), 1, "no second group is created");
+        assert_eq!(e.can_undo(), before);
+    }
+
+    #[test]
+    fn ungrouping_returns_panels_to_standalone_and_undo_restores_the_group() {
+        let mut e = two_panels();
+        let id = e.group_panels(&[0, 1], "Frame").unwrap();
+
+        assert!(e.ungroup_panels(&[0]));
+        assert!(e.groups().is_empty(), "every group touched is dissolved");
+        assert!(e.panel(0).unwrap().group.is_none());
+        assert!(e.panel(1).unwrap().group.is_none());
+
+        assert!(e.undo());
+        assert_eq!(e.group_members(id), vec![0, 1]);
+    }
+
+    #[test]
+    fn moving_panels_between_groups_removes_the_emptied_group() {
+        let mut e = engine();
+        for x in [1000.0, 1500.0, 2000.0] {
+            e.add_panel(Panel::new(
+                Vec3::new(x, 1000.0, 500.0),
+                Orientation::LengthAlongX,
+            ));
+        }
+        let first = e.group_panels(&[0, 1], "First").unwrap();
+        let second = e.group_panels(&[0, 1, 2], "Second").unwrap();
+
+        assert_eq!(e.groups().len(), 1, "the emptied group is removed");
+        assert!(e.group(first).is_none());
+        assert_eq!(e.group_members(second), vec![0, 1, 2]);
+
+        assert!(e.undo());
+        assert_eq!(e.group_members(first), vec![0, 1]);
+        assert!(e.group(second).is_none());
+        assert!(e.panel(2).unwrap().group.is_none());
+    }
+
+    #[test]
+    fn deleting_several_panels_is_one_undo_step() {
+        let mut e = engine();
+        for x in [1000.0, 1500.0, 2000.0] {
+            e.add_panel(Panel::new(
+                Vec3::new(x, 1000.0, 500.0),
+                Orientation::LengthAlongX,
+            ));
+        }
+        assert!(e.delete_panels(&[0, 2]));
+        assert_eq!(e.panels().len(), 1);
+        assert!(e.undo());
+        assert_eq!(e.panels().len(), 3);
+        assert_eq!(e.panel(0).unwrap().position.x, 1000.0);
+        assert_eq!(e.panel(2).unwrap().position.x, 2000.0);
     }
 }

@@ -1,4 +1,4 @@
-use pro100r_core::document::Panel;
+use pro100r_core::document::{Group, Panel, Project};
 
 /// What kind of edit a `ReplacePanel` command represents.
 /// Recorded for logging and for the UI; it does not affect undo.
@@ -23,12 +23,23 @@ pub struct PanelChange {
 /// Move, resize, and property changes all use `ReplacePanel`, distinguished
 /// by `EditKind`. This keeps undo in one place and guarantees
 /// complete-state restoration.
+///
+/// Grouping only changes the group references on panels plus the project's
+/// group list, so `GroupPanels` carries both the panel snapshots and the
+/// entities it adds/removes. Its inverse is itself with the two group lists
+/// swapped: undo puts the removed groups back and removes the new one.
 #[derive(Clone, Debug)]
 pub enum Command {
     /// A panel was added at `index`.
     AddPanel { index: usize, panel: Panel },
     /// The panel at `index` was deleted. `panel` is its state before deletion.
     DeletePanel { index: usize, panel: Panel },
+    /// Several panels were deleted in one action. `panels` is ascending by
+    /// index and holds the states before deletion.
+    DeletePanels { panels: Vec<(usize, Panel)> },
+    /// The inverse of `DeletePanels`: restore several panels at their old
+    /// indices.
+    AddPanels { panels: Vec<(usize, Panel)> },
     /// The panel at `index` changed. `before` and `after` are complete
     /// panel snapshots, so undo restores position, dimensions,
     /// orientation, locks, material, color, and name in one step.
@@ -44,23 +55,47 @@ pub enum Command {
         changes: Vec<PanelChange>,
         kind: EditKind,
     },
+    /// Grouping or ungrouping: panel snapshots plus the group entities the
+    /// action adds and removes.
+    GroupPanels {
+        changes: Vec<PanelChange>,
+        added_groups: Vec<Group>,
+        removed_groups: Vec<Group>,
+    },
 }
 
 impl Command {
-    /// The command's forward effect on the panel list.
-    pub fn apply(&self, panels: &mut Vec<Panel>) {
+    /// The command's forward effect on the project.
+    pub fn apply(&self, project: &mut Project) {
         match self {
-            Command::AddPanel { index, panel } => panels.insert(*index, panel.clone()),
+            Command::AddPanel { index, panel } => project.panels.insert(*index, panel.clone()),
             Command::DeletePanel { index, .. } => {
-                panels.remove(*index);
+                project.panels.remove(*index);
+            }
+            Command::DeletePanels { panels } => {
+                for (index, _) in panels.iter().rev() {
+                    project.panels.remove(*index);
+                }
+            }
+            Command::AddPanels { panels } => {
+                for (index, panel) in panels {
+                    project.panels.insert(*index, panel.clone());
+                }
             }
             Command::ReplacePanel { index, after, .. } => {
-                panels[*index] = after.clone();
+                project.panels[*index] = after.clone();
             }
             Command::ReplacePanels { changes, .. } => {
-                for change in changes {
-                    panels[change.index] = change.after.clone();
-                }
+                apply_changes(&mut project.panels, changes);
+            }
+            Command::GroupPanels {
+                changes,
+                added_groups,
+                removed_groups,
+            } => {
+                apply_changes(&mut project.panels, changes);
+                remove_groups(project, removed_groups);
+                add_groups(project, added_groups);
             }
         }
     }
@@ -76,6 +111,12 @@ impl Command {
                 index: *index,
                 panel: panel.clone(),
             },
+            Command::DeletePanels { panels } => Command::AddPanels {
+                panels: panels.clone(),
+            },
+            Command::AddPanels { panels } => Command::DeletePanels {
+                panels: panels.clone(),
+            },
             Command::ReplacePanel {
                 index,
                 before,
@@ -88,16 +129,53 @@ impl Command {
                 kind: *kind,
             },
             Command::ReplacePanels { changes, kind } => Command::ReplacePanels {
-                changes: changes
-                    .iter()
-                    .map(|change| PanelChange {
-                        index: change.index,
-                        before: change.after.clone(),
-                        after: change.before.clone(),
-                    })
-                    .collect(),
+                changes: inverted_changes(changes),
                 kind: *kind,
             },
+            Command::GroupPanels {
+                changes,
+                added_groups,
+                removed_groups,
+            } => Command::GroupPanels {
+                changes: inverted_changes(changes),
+                added_groups: removed_groups.clone(),
+                removed_groups: added_groups.clone(),
+            },
+        }
+    }
+}
+
+fn apply_changes(panels: &mut [Panel], changes: &[PanelChange]) {
+    for change in changes {
+        panels[change.index] = change.after.clone();
+    }
+}
+
+fn inverted_changes(changes: &[PanelChange]) -> Vec<PanelChange> {
+    changes
+        .iter()
+        .map(|change| PanelChange {
+            index: change.index,
+            before: change.after.clone(),
+            after: change.before.clone(),
+        })
+        .collect()
+}
+
+fn remove_groups(project: &mut Project, groups: &[Group]) {
+    project
+        .groups
+        .retain(|group| !groups.iter().any(|removed| removed.id == group.id));
+}
+
+fn add_groups(project: &mut Project, groups: &[Group]) {
+    for group in groups {
+        if !project
+            .groups
+            .iter()
+            .any(|existing| existing.id == group.id)
+        {
+            project.groups.push(group.clone());
         }
     }
 }

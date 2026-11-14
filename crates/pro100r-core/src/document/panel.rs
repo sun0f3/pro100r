@@ -1,4 +1,5 @@
 use crate::document::axis::Axis;
+use crate::document::group::GroupId;
 use crate::geometry::{Aabb, Vec3};
 
 /// The sheet material a panel is made from. Does not affect rendering;
@@ -87,6 +88,9 @@ pub struct Panel {
     pub decor: u8,
     pub name: Option<String>,
     pub locks: DimensionLocks,
+    /// The group the panel belongs to, if any. Membership is part of the
+    /// panel so complete-panel undo snapshots restore it for free.
+    pub group: Option<GroupId>,
 }
 
 /// The default furniture color: a warm light wood tone.
@@ -107,6 +111,7 @@ impl Panel {
             decor: crate::decor::FLAT,
             name: None,
             locks: DimensionLocks::default_new(),
+            group: None,
         }
     }
 
@@ -151,6 +156,20 @@ impl Panel {
             Orientation::LengthAlongZ => Axis::X,
             Orientation::LengthAlongYWidthAlongZ => Axis::Z,
             Orientation::LengthAlongZWidthAlongY => Axis::Y,
+        }
+    }
+
+    /// Whether this panel's size can grow along `axis`, i.e. the dimension
+    /// running along that axis is Length or Width and its lock is off.
+    /// Thickness never stretches, and a group stretch uses exactly this rule
+    /// to decide which members lengthen and which merely move.
+    pub fn is_stretchable_along(&self, axis: Axis) -> bool {
+        if self.axis_for_length() == axis {
+            !self.locks.length
+        } else if self.axis_for_width() == axis {
+            !self.locks.width
+        } else {
+            false
         }
     }
 
@@ -300,5 +319,27 @@ mod tests {
             assert_eq!(p.axis_for_thickness(), Axis::X, "{orientation:?}");
             assert_eq!(p.aabb().size().x, 16.0, "{orientation:?}");
         }
+    }
+
+    #[test]
+    fn a_new_panel_has_no_group() {
+        let p = Panel::new(Vec3::ZERO, Orientation::LengthAlongX);
+        assert_eq!(p.group, None);
+    }
+
+    #[test]
+    fn only_unlocked_length_and_width_stretch() {
+        let mut p = Panel::new(Vec3::ZERO, Orientation::LengthAlongX);
+        assert!(p.is_stretchable_along(Axis::X), "length runs along X");
+        assert!(p.is_stretchable_along(Axis::Y), "width runs along Y");
+        assert!(
+            !p.is_stretchable_along(Axis::Z),
+            "thickness never stretches"
+        );
+
+        p.locks.length = true;
+        assert!(!p.is_stretchable_along(Axis::X));
+        p.locks.width = true;
+        assert!(!p.is_stretchable_along(Axis::Y));
     }
 }

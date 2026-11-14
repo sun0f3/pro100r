@@ -136,6 +136,11 @@ pub mod scene {
     /// The selected panel's visible edges: bold black.
     pub const SELECTION_EDGE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
     pub const HOVER: [f32; 4] = [0.55, 0.85, 1.0, 1.0];
+    /// The group box around a selected group: a blue frame distinct from the
+    /// black selection edges and the red conflict edges.
+    pub const GROUP_EDGE: [f32; 4] = [0.10, 0.35, 0.95, 1.0];
+    /// The group box while one of its panels is hovered but not selected.
+    pub const GROUP_EDGE_HOVER: [f32; 4] = [0.35, 0.65, 1.0, 0.75];
     pub const CONFLICT: [f32; 4] = [1.0, 0.1, 0.1, 1.0];
     pub const CONFLICT_VOLUME: [f32; 4] = [1.0, 0.15, 0.15, 0.35];
     pub const EDGE: [f32; 4] = [0.15, 0.12, 0.08, 1.0];

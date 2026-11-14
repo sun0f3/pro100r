@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
+
 use pro100r_core::collision::allowed_position;
 use pro100r_core::document::axis::Axis;
 use pro100r_core::document::session::View;
 use pro100r_core::document::{CollisionMode, Panel, Room};
 use pro100r_core::geometry::bounds::limits_for_axis;
-use pro100r_core::geometry::Vec3;
+use pro100r_core::geometry::{Aabb, Vec3};
 
 /// The toolbar movement directions, along the ROOM's fixed axes.
 /// `Forward` = +Y, `Backward` = -Y, `Left` = -X, `Right` = +X,
@@ -356,6 +358,403 @@ fn dimension_locked(panel: &Panel, axis: Axis) -> bool {
         panel.locks.width
     } else {
         panel.locks.thickness
+    }
+}
+
+/// Moves several panels by one common delta, as a rigid body.
+///
+/// The anchors are the panels' snapshots at the start of the gesture, so every
+/// pointer position resolves from the same state. In Basic mode each member's
+/// allowed range is computed against the panels that are NOT moving, and the
+/// common delta is the intersection of those ranges along each axis. The
+/// result contains only panels that actually moved.
+pub fn move_selection(
+    anchors: &[(usize, Panel)],
+    panels: &[Panel],
+    room: &Room,
+    delta: Vec3,
+    mode: CollisionMode,
+    bypass: bool,
+) -> Vec<(usize, Panel)> {
+    if anchors.is_empty() {
+        return Vec::new();
+    }
+    let moving: BTreeSet<usize> = anchors.iter().map(|(index, _)| *index).collect();
+    let external: Vec<Aabb> = panels
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !moving.contains(index))
+        .map(|(_, panel)| panel.aabb())
+        .collect();
+    let mut clamped = delta;
+    if !bypass && mode == CollisionMode::Basic {
+        let room_bounds = room.bounds();
+        for axis in [0usize, 1, 2] {
+            let desired = delta.component(axis);
+            if desired == 0.0 {
+                continue;
+            }
+            let mut allowed = desired;
+            for (_, panel) in anchors {
+                let aabb = panel.aabb();
+                let limits = limits_for_axis(&room_bounds, &aabb, &external, axis, desired);
+                let offset = if desired > 0.0 {
+                    limits.max - aabb.min.component(axis)
+                } else {
+                    limits.min - aabb.min.component(axis)
+                };
+                if desired > 0.0 {
+                    allowed = allowed.min(offset);
+                } else {
+                    allowed = allowed.max(offset);
+                }
+            }
+            // A member that already sits past its limit must not reverse the
+            // group's movement: the clamp is a limit, not a spring.
+            let value = if desired > 0.0 {
+                allowed.max(0.0)
+            } else {
+                allowed.min(0.0)
+            };
+            clamped = clamped.with_component(axis, value);
+        }
+    }
+    if clamped == Vec3::ZERO {
+        return Vec::new();
+    }
+    anchors
+        .iter()
+        .filter_map(|(index, panel)| {
+            let mut moved = panel.clone();
+            moved.position = moved.position + clamped;
+            (*panel != moved).then_some((*index, moved))
+        })
+        .collect()
+}
+
+/// The toolbar "move to limit" command for a rigid selection: the common
+/// travel that brings the first member to its boundary. In Basic mode the
+/// boundary is the nearest wall or outside neighbour; Advanced and the Shift
+/// bypass stop at the room wall.
+pub fn move_selection_to_limit(
+    anchors: &[(usize, Panel)],
+    panels: &[Panel],
+    room: &Room,
+    axis: Axis,
+    direction: f64,
+    mode: CollisionMode,
+    bypass: bool,
+) -> Vec<(usize, Panel)> {
+    if anchors.is_empty() {
+        return Vec::new();
+    }
+    let sign = if direction < 0.0 { -1.0 } else { 1.0 };
+    let axis_index = axis.index();
+    let moving: BTreeSet<usize> = anchors.iter().map(|(index, _)| *index).collect();
+    let external: Vec<Aabb> = panels
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !moving.contains(index))
+        .map(|(_, panel)| panel.aabb())
+        .collect();
+    let room_bounds = room.bounds();
+    let mut travel = f64::INFINITY;
+    for (_, panel) in anchors {
+        let aabb = panel.aabb();
+        let others: &[Aabb] = if bypass || mode == CollisionMode::Advanced {
+            &[]
+        } else {
+            &external
+        };
+        let limits = limits_for_axis(&room_bounds, &aabb, others, axis_index, sign);
+        let offset = if sign > 0.0 {
+            limits.max - aabb.min.component(axis_index)
+        } else {
+            limits.min - aabb.min.component(axis_index)
+        };
+        travel = travel.min((offset * sign).max(0.0));
+    }
+    let delta = Vec3::ZERO.with_component(axis_index, sign * travel);
+    move_selection(anchors, panels, room, delta, mode, bypass)
+}
+
+/// Stretches a group along `axis` from a side handle.
+///
+/// `anchors` are the selected members' snapshots at gesture start; `sign` is
+/// `+1` for the max side and `-1` for the min side. The opposite side stays
+/// fixed. Along the axis the group is split into **fixed spans** (the
+/// non-stretchable members: thickness-aligned panels and locked dimensions)
+/// and **free spans** (gaps plus the stretchable members' lengths). A stretch
+/// scales only the free spans, so a cabinet's sides keep their thickness, its
+/// shelves take the whole growth, and touching parts stay touching.
+///
+/// Basic-mode growth is clamped by a binary search on the scale factor,
+/// exactly like a single panel's resize stops at a wall or neighbour. Returns
+/// `None` when the group has no member that can stretch along the axis, when
+/// the target collapses the group below its fixed content, or when nothing
+/// changes.
+#[allow(clippy::too_many_arguments)]
+pub fn resize_group(
+    anchors: &[(usize, Panel)],
+    panels: &[Panel],
+    room: &Room,
+    axis: Axis,
+    sign: f64,
+    target: f64,
+    mode: CollisionMode,
+    bypass: bool,
+) -> Option<Vec<(usize, Panel)>> {
+    if anchors.len() < 2
+        || sign == 0.0
+        || !anchors
+            .iter()
+            .any(|(_, panel)| panel.is_stretchable_along(axis))
+    {
+        return None;
+    }
+    let layout = StretchLayout::new(anchors, axis, sign)?;
+    let desired_extent = (target - layout.fixed_side()) * sign;
+    if !desired_extent.is_finite() || desired_extent <= 0.0 {
+        return None;
+    }
+    let desired_factor = desired_extent / layout.extent();
+    if !desired_factor.is_finite() || desired_factor <= 0.0 {
+        return None;
+    }
+    // The free spans must stay non-negative: a group cannot shrink below the
+    // total thickness of its fixed members.
+    layout.free_factor(desired_factor)?;
+
+    let moving: BTreeSet<usize> = anchors.iter().map(|(index, _)| *index).collect();
+    let external: Vec<Aabb> = panels
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !moving.contains(index))
+        .map(|(_, panel)| panel.aabb())
+        .collect();
+    let room_bounds = room.bounds();
+    let fits = |factor: f64| {
+        let Some(free_scale) = layout.free_factor(factor) else {
+            return false;
+        };
+        anchors.iter().all(|(_, panel)| {
+            let resized = layout.transform(panel, axis, free_scale);
+            let aabb = resized.aabb();
+            room_bounds.contains(&aabb) && !external.iter().any(|other| aabb.overlaps(other))
+        })
+    };
+
+    // Shrinking cannot create a room violation, and an already conflicting
+    // group cannot be improved by clamping; only growth is searched.
+    let factor = if desired_factor > 1.0 && !bypass && mode == CollisionMode::Basic {
+        if !fits(1.0) {
+            desired_factor
+        } else {
+            let mut low = 1.0;
+            let mut high = desired_factor;
+            for _ in 0..32 {
+                let middle = (low + high) * 0.5;
+                if fits(middle) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            low
+        }
+    } else {
+        desired_factor
+    };
+    if (factor - 1.0).abs() < 1e-9 {
+        return None;
+    }
+
+    let free_scale = layout.free_factor(factor)?;
+    let changes: Vec<(usize, Panel)> = anchors
+        .iter()
+        .filter_map(|(index, panel)| {
+            let resized = layout.transform(panel, axis, free_scale);
+            (*panel != resized).then_some((*index, resized))
+        })
+        .collect();
+    (!changes.is_empty()).then_some(changes)
+}
+
+/// The 1D layout of a group along the stretched axis.
+///
+/// Coordinates are mirrored for the `-1` side so both sides walk from the
+/// fixed boundary. The layout is independent of the requested factor: only
+/// the scale applied to its free spans changes.
+struct StretchLayout {
+    group_min: f64,
+    group_max: f64,
+    sign: f64,
+    /// Merged fixed spans in mirrored axis coordinates: `(start, end)` from
+    /// the fixed side.
+    fixed_spans: Vec<(f64, f64)>,
+    fixed_total: f64,
+    free_total: f64,
+}
+
+impl StretchLayout {
+    fn new(anchors: &[(usize, Panel)], axis: Axis, sign: f64) -> Option<Self> {
+        let axis_index = axis.index();
+        let mut group_min = f64::INFINITY;
+        let mut group_max = f64::NEG_INFINITY;
+        for (_, panel) in anchors {
+            let aabb = panel.aabb();
+            group_min = group_min.min(aabb.min.component(axis_index));
+            group_max = group_max.max(aabb.max.component(axis_index));
+        }
+        let extent = group_max - group_min;
+        if !extent.is_finite() || extent <= 0.0 {
+            return None;
+        }
+
+        let mut spans = Vec::new();
+        for (_, panel) in anchors {
+            if panel.is_stretchable_along(axis) {
+                continue;
+            }
+            let aabb = panel.aabb();
+            let low = aabb.min.component(axis_index).max(group_min);
+            let high = aabb.max.component(axis_index).min(group_max);
+            if high <= low {
+                continue;
+            }
+            let (start, end) = if sign > 0.0 {
+                (low - group_min, high - group_min)
+            } else {
+                (group_max - high, group_max - low)
+            };
+            spans.push((start, end));
+        }
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for (start, end) in spans {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1 + 1e-9 {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
+        }
+        let fixed_total = merged.iter().map(|(start, end)| end - start).sum();
+        let free_total = extent - fixed_total;
+        if free_total <= 1e-9 {
+            return None;
+        }
+        Some(Self {
+            group_min,
+            group_max,
+            sign,
+            fixed_spans: merged,
+            fixed_total,
+            free_total,
+        })
+    }
+
+    fn extent(&self) -> f64 {
+        self.group_max - self.group_min
+    }
+
+    fn fixed_side(&self) -> f64 {
+        if self.sign > 0.0 {
+            self.group_min
+        } else {
+            self.group_max
+        }
+    }
+
+    /// The scale applied to the free spans for a desired group factor.
+    fn free_factor(&self, factor: f64) -> Option<f64> {
+        let target = self.extent() * factor;
+        let free = target - self.fixed_total;
+        if !free.is_finite() || free <= 0.0 {
+            None
+        } else {
+            Some(free / self.free_total)
+        }
+    }
+
+    fn to_mirrored(&self, x: f64) -> f64 {
+        if self.sign > 0.0 {
+            x - self.group_min
+        } else {
+            self.group_max - x
+        }
+    }
+
+    fn world_from_mirrored(&self, u: f64) -> f64 {
+        if self.sign > 0.0 {
+            self.group_min + u
+        } else {
+            self.group_max - u
+        }
+    }
+
+    /// Maps one coordinate through the piecewise-linear stretch: fixed spans
+    /// keep their length, free spans scale by `free_scale`.
+    fn map(&self, x: f64, free_scale: f64) -> f64 {
+        let u = self.to_mirrored(x).clamp(0.0, self.extent());
+        let mut old_cursor = 0.0;
+        let mut new_cursor = 0.0;
+        for &(start, end) in &self.fixed_spans {
+            if u <= start {
+                return self.world_from_mirrored(new_cursor + (u - old_cursor) * free_scale);
+            }
+            new_cursor += (start - old_cursor) * free_scale;
+            old_cursor = start;
+            if u <= end {
+                return self.world_from_mirrored(new_cursor + (u - old_cursor));
+            }
+            new_cursor += end - start;
+            old_cursor = end;
+        }
+        self.world_from_mirrored(new_cursor + (u - old_cursor) * free_scale)
+    }
+
+    /// One member under the stretch. A stretchable member takes the mapped
+    /// length of its interval; a fixed member keeps its size, moves by the
+    /// mapped centre, and a face that lies on a group boundary is pinned to
+    /// the mapped boundary so the box follows the handle exactly.
+    fn transform(&self, panel: &Panel, axis: Axis, free_scale: f64) -> Panel {
+        let axis_index = axis.index();
+        let aabb = panel.aabb();
+        let mut resized = panel.clone();
+        if panel.is_stretchable_along(axis) {
+            let new_min = self.map(aabb.min.component(axis_index), free_scale);
+            let new_max = self.map(aabb.max.component(axis_index), free_scale);
+            let extent = new_max - new_min;
+            if extent > 0.0 {
+                set_dimension(&mut resized, axis, extent);
+                resized.position = resized
+                    .position
+                    .with_component(axis_index, (new_min + new_max) / 2.0);
+            }
+            return resized;
+        }
+
+        let old_min = aabb.min.component(axis_index);
+        let old_max = aabb.max.component(axis_index);
+        let half = aabb.size().component(axis_index) / 2.0;
+        let mut center = self.map(aabb.center().component(axis_index), free_scale);
+        let at_min = (old_min - self.group_min).abs() < 1e-9;
+        let at_max = (old_max - self.group_max).abs() < 1e-9;
+        if self.sign > 0.0 {
+            if at_max {
+                center = self.map(self.group_max, free_scale) - half;
+            } else if at_min {
+                center = self.map(self.group_min, free_scale) + half;
+            }
+        } else if at_min {
+            center = self.map(self.group_min, free_scale) + half;
+        } else if at_max {
+            center = self.map(self.group_max, free_scale) - half;
+        }
+        resized.position = resized.position.with_component(axis_index, center);
+        resized
     }
 }
 
@@ -948,5 +1347,279 @@ mod tests {
             "the opposite face is fixed"
         );
         assert_eq!(resized.position.x, 300.0 + 50.0);
+    }
+    // --- group movement and stretch -------------------------------------
+
+    /// A cabinet: two 18 mm side panels (thickness along X) with a shelf
+    /// spanning the clear opening between them. Group X extent is 618 mm.
+    fn cabinet() -> Vec<Panel> {
+        vec![side_panel(1000.0), shelf(1300.0), side_panel(1600.0)]
+    }
+
+    fn side_panel(x: f64) -> Panel {
+        let mut panel = Panel::new(
+            Vec3::new(x, 1500.0, 350.0),
+            Orientation::LengthAlongZWidthAlongY,
+        );
+        panel.length = 700.0;
+        panel.width = 500.0;
+        panel.thickness = 18.0;
+        panel
+    }
+
+    fn shelf(center_x: f64) -> Panel {
+        let mut panel = Panel::new(
+            Vec3::new(center_x, 1500.0, 650.0),
+            Orientation::LengthAlongX,
+        );
+        panel.length = 582.0;
+        panel.width = 500.0;
+        panel.thickness = 18.0;
+        panel
+    }
+
+    fn anchors(panels: &[Panel]) -> Vec<(usize, Panel)> {
+        panels
+            .iter()
+            .cloned()
+            .enumerate()
+            .collect::<Vec<(usize, Panel)>>()
+    }
+
+    #[test]
+    fn a_group_moves_every_member_by_one_delta() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panels = cabinet();
+        let anchors = anchors(&panels);
+        let moved = move_selection(
+            &anchors,
+            &panels,
+            &room,
+            Vec3::new(50.0, 0.0, 0.0),
+            CollisionMode::Basic,
+            false,
+        );
+        assert_eq!(moved.len(), 3);
+        for (index, panel) in &moved {
+            assert_eq!(panel.position.x, panels[*index].position.x + 50.0);
+        }
+    }
+
+    #[test]
+    fn a_rigid_move_stops_every_member_at_the_first_neighbour() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut panels = cabinet();
+        let blocker = side_panel(1709.0); // its min face is at x = 1700
+        panels.push(blocker);
+        let anchors = anchors(&panels[..3]);
+        let moved = move_selection(
+            &anchors,
+            &panels,
+            &room,
+            Vec3::new(200.0, 0.0, 0.0),
+            CollisionMode::Basic,
+            false,
+        );
+        // The right side's max face is at 1609, so the body may travel 91 mm.
+        let right = &moved[2].1;
+        assert!((right.aabb().max.x - 1700.0).abs() < 1e-6);
+        assert_eq!(
+            moved[0].1.position.x - panels[0].position.x,
+            moved[2].1.position.x - panels[2].position.x,
+            "every member moves by the same delta"
+        );
+    }
+
+    #[test]
+    fn stretching_a_cabinet_lengthens_the_shelf_and_keeps_the_sides_thickness() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panels = cabinet();
+        let anchors = anchors(&panels);
+        let changes = resize_group(
+            &anchors,
+            &panels,
+            &room,
+            Axis::X,
+            1.0,
+            2227.0, // 991 + 2 * 618: double the group extent
+            CollisionMode::Basic,
+            false,
+        )
+        .expect("the shelf stretches");
+
+        let by_index = |index: usize| {
+            changes
+                .iter()
+                .find(|(i, _)| *i == index)
+                .map(|(_, panel)| panel.clone())
+                .unwrap_or_else(|| panels[index].clone())
+        };
+        let left = by_index(0);
+        let shelf = by_index(1);
+        let right = by_index(2);
+
+        let near = |value: f64, expected: f64| (value - expected).abs() < 1e-6;
+        assert!(
+            near(left.position.x, 1000.0),
+            "the fixed side does not move"
+        );
+        assert!(near(left.thickness, 18.0));
+        assert!(
+            near(shelf.length, 1200.0),
+            "the shelf takes the whole growth"
+        );
+        assert!(near(shelf.aabb().min.x, 1009.0));
+        assert!(near(shelf.aabb().max.x, 2209.0));
+        assert!(near(right.thickness, 18.0), "a fixed member does not scale");
+        assert!(near(right.aabb().min.x, 2209.0));
+        assert!(near(right.aabb().max.x, 2227.0));
+    }
+
+    #[test]
+    fn a_group_stretch_keeps_the_opposite_side_fixed() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panels = cabinet();
+        let anchors = anchors(&panels);
+        let changes = resize_group(
+            &anchors,
+            &panels,
+            &room,
+            Axis::X,
+            -1.0,
+            373.0, // 991 - 618
+            CollisionMode::Basic,
+            false,
+        )
+        .expect("the shelf stretches the other way");
+
+        let by_index = |index: usize| {
+            changes
+                .iter()
+                .find(|(i, _)| *i == index)
+                .map(|(_, panel)| panel.clone())
+                .unwrap_or_else(|| panels[index].clone())
+        };
+        let near = |value: f64, expected: f64| (value - expected).abs() < 1e-6;
+        assert!(near(by_index(2).position.x, 1600.0), "the fixed side stays");
+        assert!(near(by_index(1).length, 1200.0));
+        assert!(near(by_index(1).aabb().min.x, 391.0));
+        assert!(near(by_index(1).aabb().max.x, 1591.0));
+        assert!(near(by_index(0).aabb().min.x, 373.0));
+        assert!(near(by_index(0).aabb().max.x, 391.0));
+    }
+
+    #[test]
+    fn a_group_stretch_stops_at_a_neighbour_in_basic_mode() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut panels = cabinet();
+        panels.push(side_panel(2509.0)); // its min face is at x = 2500
+        let anchors = anchors(&panels[..3]);
+        let changes = resize_group(
+            &anchors,
+            &panels,
+            &room,
+            Axis::X,
+            1.0,
+            3000.0,
+            CollisionMode::Basic,
+            false,
+        )
+        .expect("a clamped stretch still applies");
+
+        let right = changes
+            .iter()
+            .find(|(index, _)| *index == 2)
+            .map(|(_, panel)| panel)
+            .expect("the right side moved");
+        assert!(
+            right.aabb().max.x <= 2500.0 + 1e-6,
+            "the group stops at the neighbour, got {}",
+            right.aabb().max.x
+        );
+    }
+
+    #[test]
+    fn a_locked_member_keeps_its_size_when_the_group_stretches() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut panels = cabinet();
+        // Two half-width shelves: the left one locked, the right one free.
+        let mut locked = shelf(1154.5);
+        locked.length = 291.0;
+        locked.position.z = 400.0;
+        locked.locks.length = true;
+        let mut unlocked = shelf(1445.5);
+        unlocked.length = 291.0;
+        panels[1] = locked.clone();
+        panels.insert(2, unlocked);
+
+        let anchors = anchors(&panels);
+        let changes = resize_group(
+            &anchors,
+            &panels,
+            &room,
+            Axis::X,
+            1.0,
+            2227.0,
+            CollisionMode::Basic,
+            false,
+        )
+        .expect("the unlocked shelf stretches");
+
+        let locked = changes
+            .iter()
+            .find(|(index, _)| *index == 1)
+            .map(|(_, panel)| panel.clone())
+            .unwrap_or_else(|| panels[1].clone());
+        assert!(
+            (locked.length - 291.0).abs() < 1e-6,
+            "a locked length never scales"
+        );
+        let unlocked = changes
+            .iter()
+            .find(|(index, _)| *index == 2)
+            .map(|(_, panel)| panel)
+            .expect("the unlocked shelf stretches");
+        assert!(
+            (unlocked.length - 909.0).abs() < 1e-6,
+            "the free span takes the whole growth, got {}",
+            unlocked.length
+        );
+    }
+
+    #[test]
+    fn a_group_without_a_stretchable_member_cannot_stretch() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panels = vec![side_panel(1000.0), side_panel(1600.0)];
+        let anchors = anchors(&panels);
+        assert!(resize_group(
+            &anchors,
+            &panels,
+            &room,
+            Axis::X,
+            1.0,
+            2227.0,
+            CollisionMode::Basic,
+            false,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn a_group_stretch_cannot_shrink_below_its_fixed_thickness() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panels = cabinet();
+        let anchors = anchors(&panels);
+        // 30 mm is smaller than the two 18 mm sides.
+        assert!(resize_group(
+            &anchors,
+            &panels,
+            &room,
+            Axis::X,
+            1.0,
+            991.0 + 30.0,
+            CollisionMode::Basic,
+            false,
+        )
+        .is_none());
     }
 }

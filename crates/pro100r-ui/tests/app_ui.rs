@@ -955,3 +955,203 @@ fn right_clicking_a_multi_selection_hides_every_selected_panel() {
         "the status bar reports both hidden panels"
     );
 }
+
+/// A harness with two floor panels grouped into one group. The group is the
+/// current selection.
+fn grouped_harness() -> EditorHarness {
+    let mut h = harness_with_panel();
+    h.app
+        .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1200.0, 0.0))
+        .expect("a second panel must be placed");
+    h.frame();
+    let first = h.app.state.engine.panel(0).unwrap().aabb().center();
+    h.click_at(screen_of(&h, first));
+    let second = h.app.state.engine.panel(1).unwrap().aabb().center();
+    h.click_at_with(screen_of(&h, second), Modifiers::SHIFT);
+    assert_eq!(
+        h.app.state.selection_count(),
+        2,
+        "fixture: both panels are selected"
+    );
+    h.key(Key::G, Modifiers::COMMAND);
+    h.frame();
+    assert_eq!(
+        h.app.state.engine.groups().len(),
+        1,
+        "fixture: the selection became a group"
+    );
+    h
+}
+
+#[test]
+fn cmd_g_groups_the_selection_and_shift_cmd_g_ungroups() {
+    let mut h = grouped_harness();
+    let id = h.app.state.engine.groups()[0].id;
+    assert_eq!(h.app.state.engine.group_members(id), vec![0, 1]);
+    assert!(h.app.state.engine.panel(0).unwrap().group.is_some());
+    assert!(h.app.state.engine.panel(1).unwrap().group.is_some());
+
+    h.key(
+        Key::G,
+        Modifiers {
+            command: true,
+            shift: true,
+            ..Modifiers::NONE
+        },
+    );
+    assert!(
+        h.app.state.engine.groups().is_empty(),
+        "Shift+Cmd+G dissolves the group"
+    );
+    assert!(h.app.state.engine.panel(0).unwrap().group.is_none());
+
+    h.app.undo();
+    assert_eq!(
+        h.app.state.engine.group_members(id),
+        vec![0, 1],
+        "undo restores the group and its membership"
+    );
+}
+
+#[test]
+fn clicking_a_grouped_panel_selects_the_whole_group() {
+    let mut h = grouped_harness();
+    h.app.state.clear_selection();
+    h.frame();
+
+    let first = h.app.state.engine.panel(0).unwrap().aabb().center();
+    h.click_at(screen_of(&h, first));
+    assert_eq!(
+        h.app.state.selection_count(),
+        2,
+        "a plain click selects every panel of the group"
+    );
+    assert_eq!(
+        h.app.state.selected,
+        Some(0),
+        "the clicked panel is the primary"
+    );
+    assert!(
+        h.app.selected_group().is_some(),
+        "the selection is recognised as a group"
+    );
+}
+
+#[test]
+fn dragging_a_group_moves_every_member_by_one_delta() {
+    let mut h = grouped_harness();
+    let before_first = h.app.state.engine.panel(0).unwrap().position;
+    let before_second = h.app.state.engine.panel(1).unwrap().position;
+    let from = screen_of(&h, h.app.state.engine.panel(0).unwrap().aabb().center());
+    h.click_at(from);
+    h.drag_from_to(from, from + Vec2::new(90.0, 0.0), PointerButton::Primary);
+
+    let first = h.app.state.engine.panel(0).unwrap().position - before_first;
+    let second = h.app.state.engine.panel(1).unwrap().position - before_second;
+    assert!(
+        first.length() > 1.0 || second.length() > 1.0,
+        "the drag must move the group"
+    );
+    assert!(
+        (first - second).length() < 1e-6,
+        "both members move by the same delta: {first:?} vs {second:?}"
+    );
+}
+
+#[test]
+fn dragging_a_group_handle_stretches_the_panels_inside() {
+    let mut h = grouped_harness();
+    let id = h.app.state.engine.groups()[0].id;
+    let before_group = h
+        .app
+        .state
+        .engine
+        .group_aabb(id)
+        .expect("the group has a box");
+    let before_lengths = [
+        h.app.state.engine.panel(0).unwrap().length,
+        h.app.state.engine.panel(1).unwrap().length,
+    ];
+    let handle = h
+        .app
+        .resize_handles()
+        .into_iter()
+        .find(|handle| {
+            handle.axes[0].0 == pro100r_core::document::Axis::X && handle.axes[0].1 > 0.0
+        })
+        .expect("the floor panels stretch along X");
+    let (axis, sign) = handle.axes[0];
+    let from = screen_of(&h, handle.position);
+    let ahead = handle.position + Vec3::ZERO.with_component(axis.index(), sign * 120.0);
+    let to = screen_of(&h, ahead);
+    h.drag_from_to(from, to, PointerButton::Primary);
+
+    let after_group = h
+        .app
+        .state
+        .engine
+        .group_aabb(id)
+        .expect("the group still has a box");
+    assert!(
+        after_group.size().x > before_group.size().x + 1.0,
+        "the group box grows: {} -> {}",
+        before_group.size().x,
+        after_group.size().x
+    );
+    for (index, before) in before_lengths.iter().enumerate() {
+        let after = h.app.state.engine.panel(index).unwrap().length;
+        assert!(
+            after > *before + 0.5,
+            "panel {index} lengthens: {before} -> {after}"
+        );
+        assert!(after > 0.0, "the panel keeps a positive size");
+    }
+}
+
+#[test]
+fn the_feature_manager_folds_a_group_and_its_eye_hides_every_member() {
+    let mut h = grouped_harness();
+    h.frames(2);
+    let id = h.app.state.engine.groups()[0].id.get();
+    let group_row = format!("feature-group-{id}");
+    let toggle = format!("feature-group-toggle-{id}");
+    let eye = format!("feature-eye-group-{id}");
+    assert!(h.has(&group_row), "the group has a tree row");
+    assert!(h.has(&toggle), "the group row has a disclosure triangle");
+    assert!(h.has("feature-panel-0"), "the members are listed");
+
+    h.click(&toggle);
+    assert!(h.has(&group_row), "the group row itself stays");
+    assert!(
+        !h.has("feature-panel-0"),
+        "collapsing the group hides its members"
+    );
+    h.click(&toggle);
+    assert!(
+        h.has("feature-panel-0"),
+        "expanding shows the members again"
+    );
+
+    h.click(&eye);
+    assert_eq!(h.app.hidden_count(), 2, "the group eye hides every member");
+    h.click(&eye);
+    assert_eq!(
+        h.app.hidden_count(),
+        0,
+        "the group eye restores every member"
+    );
+}
+
+/// Selecting a group raises the align Docker; it must float over the viewport,
+/// not over the FeatureManager that shows the group's row.
+#[test]
+fn the_align_docker_does_not_cover_the_feature_manager() {
+    let mut h = grouped_harness();
+    h.frames(2);
+    let align = h.rect("align-docker");
+    let feature = h.rect("feature-manager");
+    assert!(
+        !align.intersects(feature),
+        "the align docker at {align:?} must clear the tree at {feature:?}"
+    );
+}

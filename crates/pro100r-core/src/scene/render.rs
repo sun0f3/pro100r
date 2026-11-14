@@ -50,6 +50,8 @@ pub enum EdgeKind {
     Selection,
     Hover,
     Conflict,
+    /// The bounding box around a selected or hovered group.
+    Group,
 }
 
 /// One line segment. `width` is in logical pixels; the P1 line pipeline is
@@ -184,6 +186,37 @@ impl RenderScene {
                         }
                     }
                 }
+            }
+        }
+
+        // Group boxes: the union of the visible members, drawn when the whole
+        // group is selected (strong) or one of its panels is hovered (faint).
+        // A group with fewer than two visible members has no meaningful box.
+        for group in &project.groups {
+            let members: Vec<usize> = project
+                .group_members(group.id)
+                .into_iter()
+                .filter(|index| !options.is_hidden(*index))
+                .collect();
+            if members.len() < 2 {
+                continue;
+            }
+            let selected = members.iter().all(|index| options.is_selected(*index));
+            let hovered = options.hover.is_some_and(|hover| members.contains(&hover));
+            if !selected && !hovered {
+                continue;
+            }
+            let mut group_aabb = project.panels[members[0]].aabb();
+            for index in &members[1..] {
+                group_aabb = union(&group_aabb, &project.panels[*index].aabb());
+            }
+            let (color, width) = if selected {
+                (scene::GROUP_EDGE, 2.0)
+            } else {
+                (scene::GROUP_EDGE_HOVER, 1.5)
+            };
+            for (from, to) in visible_box_edges(&group_aabb, camera, options.xray) {
+                lines.push(line(from, to, color, width, EdgeKind::Group));
             }
         }
 
@@ -331,7 +364,7 @@ fn union(a: &Aabb, b: &Aabb) -> Aabb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{Orientation, Panel, Room};
+    use crate::document::{Group, GroupId, Orientation, Panel, Room};
     use crate::scene::contact::ContactMode;
 
     fn project() -> Project {
@@ -616,5 +649,64 @@ mod tests {
         let mut off = SceneOptions::new(View::Perspective);
         off.contacts = ContactMode::Off;
         assert!(rendered(&project, &off).contacts.is_empty());
+    }
+    fn grouped_project() -> Project {
+        let mut project = project();
+        project.panels.push(Panel::new(
+            Vec3::new(2500.0, 1500.0, 800.0),
+            Orientation::LengthAlongY,
+        ));
+        let id = GroupId::new(1);
+        project.panels[0].group = Some(id);
+        project.panels[1].group = Some(id);
+        project.groups.push(Group::new(id, "Frame"));
+        project
+    }
+
+    #[test]
+    fn a_selected_group_draws_its_box_edges() {
+        let project = grouped_project();
+        let mut options = SceneOptions::new(View::Perspective);
+        options.selection = vec![0, 1];
+        let scene = rendered(&project, &options);
+        let box_lines: Vec<_> = scene
+            .lines
+            .iter()
+            .filter(|line| line.kind == EdgeKind::Group)
+            .collect();
+        assert!(!box_lines.is_empty(), "the group box is drawn");
+        assert!(
+            box_lines
+                .iter()
+                .all(|line| line.color == rgba(scene::GROUP_EDGE)),
+            "the selected box uses the strong group colour"
+        );
+    }
+
+    #[test]
+    fn an_unselected_group_draws_no_box() {
+        let project = grouped_project();
+        let scene = rendered(&project, &SceneOptions::new(View::Perspective));
+        assert!(
+            scene.lines.iter().all(|line| line.kind != EdgeKind::Group),
+            "an unselected, unhovered group has no box"
+        );
+    }
+
+    #[test]
+    fn a_hovered_group_draws_a_faint_box() {
+        let project = grouped_project();
+        let mut options = SceneOptions::new(View::Perspective);
+        options.hover = Some(0);
+        let scene = rendered(&project, &options);
+        let box_lines: Vec<_> = scene
+            .lines
+            .iter()
+            .filter(|line| line.kind == EdgeKind::Group)
+            .collect();
+        assert!(!box_lines.is_empty());
+        assert!(box_lines
+            .iter()
+            .all(|line| line.color == rgba(scene::GROUP_EDGE_HOVER)));
     }
 }

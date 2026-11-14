@@ -19,6 +19,8 @@ const WIDTH: f32 = 232.0;
 enum Action {
     Hide(Vec<usize>),
     ShowAll,
+    Group,
+    Ungroup,
 }
 
 /// Paints the open context menu, if any, and applies the picked row.
@@ -53,6 +55,32 @@ pub fn show(root: &mut RootView, ui: &mut Ui) {
                     format!("{} panels selected", indices.len())
                 };
                 widgets::muted(ui, &header);
+                widgets::menu_separator(ui);
+                if indices.len() >= 2
+                    && widgets::menu_row(ui, "context-group", "Group Panels", "⌘G", true, false)
+                        .clicked()
+                {
+                    action = Some(Action::Group);
+                }
+                let any_grouped = indices.iter().any(|index| {
+                    root.state
+                        .engine
+                        .panel(*index)
+                        .is_some_and(|panel| panel.group.is_some())
+                });
+                if any_grouped
+                    && widgets::menu_row(
+                        ui,
+                        "context-ungroup",
+                        "Ungroup Panels",
+                        "⇧⌘G",
+                        true,
+                        false,
+                    )
+                    .clicked()
+                {
+                    action = Some(Action::Ungroup);
+                }
                 widgets::menu_separator(ui);
                 let label = if indices.len() == 1 {
                     "Hide Temporarily".to_string()
@@ -101,6 +129,12 @@ pub fn show(root: &mut RootView, ui: &mut Ui) {
         match action {
             Action::Hide(indices) => root.hide_panels(&indices),
             Action::ShowAll => root.show_all_hidden(),
+            Action::Group => {
+                root.group_selected();
+            }
+            Action::Ungroup => {
+                root.ungroup_selected();
+            }
         }
         root.close_context_menu();
         return;

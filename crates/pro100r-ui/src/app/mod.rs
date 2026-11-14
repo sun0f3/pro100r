@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use egui::Pos2;
 use pro100r_core::collision::EngineConflictReport;
+use pro100r_core::document::GroupId;
 use pro100r_core::scene::camera::Camera;
 use pro100r_core::scene::ContactMode;
 use pro100r_engine::Engine;
@@ -99,6 +100,9 @@ pub struct AppState {
     /// it in the document and in the design tree, where the eye column brings
     /// it back.
     pub hidden: BTreeSet<usize>,
+    /// The groups whose FeatureManager rows are collapsed. Presentation state
+    /// only — not persisted and never part of the undo history.
+    pub collapsed_groups: BTreeSet<GroupId>,
     /// The viewport context menu, if one is open.
     pub context_menu: Option<ContextMenu>,
     /// The index of the menu bar's open dropdown, if any.

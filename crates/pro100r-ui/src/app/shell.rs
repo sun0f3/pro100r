@@ -21,15 +21,18 @@ use std::time::{Duration, Instant};
 
 use egui::{Context, Key, Modifiers, Rect};
 use pro100r_core::collision::EngineConflictReport;
-use pro100r_core::document::{Axis, CollisionMode, Orientation, Panel, Project, Room, View};
-use pro100r_core::geometry::Vec3;
+use pro100r_core::document::{
+    Axis, CollisionMode, GroupId, Orientation, Panel, Project, Room, View,
+};
+use pro100r_core::geometry::{Aabb, Vec3};
 use pro100r_core::io::storage;
 use pro100r_core::scene::camera::{ease_in_out, Camera, ViewInsets, VIEWPORT};
 use pro100r_core::scene::pick::{nearest_face, ActiveSurface};
 use pro100r_core::scene::ContactMode;
 use pro100r_core::theme::Tokens;
 use pro100r_engine::movement::{
-    keyboard_move, move_to_limit, resize_axis, KeyboardMove, KeyboardStep, MoveDirection,
+    keyboard_move, keyboard_move_axes, move_selection, move_selection_to_limit, move_to_limit,
+    resize_axis, KeyboardMove, KeyboardStep, MoveDirection,
 };
 use pro100r_engine::{EditKind, Engine};
 
@@ -64,6 +67,8 @@ pub struct Chrome {
     pub status: Rect,
     pub heads_up: Rect,
     pub align: Rect,
+    /// Whether the align Docker is on screen (a multi-selection raises it).
+    pub align_visible: bool,
     /// False in fullscreen, where every docker is hidden.
     pub dockers_visible: bool,
 }
@@ -83,6 +88,7 @@ impl Chrome {
                 status: Rect::ZERO,
                 heads_up: Rect::ZERO,
                 align: Rect::ZERO,
+                align_visible: false,
                 dockers_visible: false,
             };
         }
@@ -114,8 +120,16 @@ impl Chrome {
             ),
             egui::vec2(heads_up_width, heads_up_height),
         );
+        // The align card belongs to the viewport: when the FeatureManager is
+        // docked, the card starts to its right instead of covering the tree
+        // (and with it the selected group's row).
+        let align_left = if feature == Rect::ZERO {
+            screen.left() + t.space_2
+        } else {
+            feature.right() + t.space_2
+        };
         let align = Rect::from_min_size(
-            egui::pos2(screen.left() + t.space_2, content_top + t.space_2),
+            egui::pos2(align_left, content_top + t.space_2),
             egui::vec2(148.0, 104.0),
         );
         Self {
@@ -127,6 +141,7 @@ impl Chrome {
             status,
             heads_up,
             align,
+            align_visible: state.selection_count() > 1,
             dockers_visible: true,
         }
     }
@@ -160,6 +175,9 @@ impl Chrome {
         let mut rects = vec![self.app_bar, self.ribbon, self.status, self.heads_up];
         if self.feature != Rect::ZERO {
             rects.push(self.feature);
+        }
+        if self.align_visible {
+            rects.push(self.align);
         }
         rects
     }
@@ -231,6 +249,7 @@ impl RootView {
                 contact_mode: ContactMode::Selected,
                 show_feature_manager: true,
                 hidden: std::collections::BTreeSet::new(),
+                collapsed_groups: std::collections::BTreeSet::new(),
                 context_menu: None,
                 open_menu: None,
                 save_as: None,
@@ -469,9 +488,148 @@ impl RootView {
         self.state.arming_add_panel = !self.state.arming_add_panel;
     }
 
+    /// The group whose visible members are exactly the current selection.
+    /// `None` for a single panel, a partial group selection, or a selection
+    /// that mixes groups.
+    pub fn selected_group(&self) -> Option<GroupId> {
+        let mut selected = self.state.selected_indices();
+        if selected.len() < 2 {
+            return None;
+        }
+        selected.sort_unstable();
+        selected.dedup();
+        let id = self.state.engine.group_of(selected[0])?;
+        let members = self.visible_group_members(id);
+        (members.len() >= 2 && members == selected).then_some(id)
+    }
+
+    /// The members of `id` that are not temporarily hidden, in document order.
+    fn visible_group_members(&self, id: GroupId) -> Vec<usize> {
+        self.state
+            .engine
+            .group_members(id)
+            .into_iter()
+            .filter(|index| !self.state.hidden.contains(index))
+            .collect()
+    }
+
+    /// Selects a panel the way a plain click does: a grouped panel selects
+    /// its whole visible group with the clicked panel as primary. With
+    /// `extend` (Ctrl/Cmd) the panel alone is toggled into the selection.
+    pub fn select_panel(&mut self, index: usize, extend: bool) {
+        if self.state.engine.panel(index).is_none() {
+            return;
+        }
+        if extend {
+            self.state.toggle_selection(index);
+            return;
+        }
+        if let Some(id) = self.state.engine.group_of(index) {
+            let members = self.visible_group_members(id);
+            if members.len() >= 2 && members.contains(&index) {
+                self.state.multi_selected = members
+                    .iter()
+                    .copied()
+                    .filter(|member| *member != index)
+                    .collect();
+                self.state.multi_selected.push(index);
+                self.state.selected = Some(index);
+                return;
+            }
+        }
+        self.state.select_only(index);
+    }
+
+    /// Groups the current selection into a new group. Returns whether a
+    /// command was recorded.
+    pub fn group_selected(&mut self) -> bool {
+        let indices = self.state.selected_indices();
+        if indices.len() < 2 {
+            return false;
+        }
+        let name = format!("Group {}", self.state.engine.groups().len() + 1);
+        let Some(id) = self.state.engine.group_panels(&indices, name) else {
+            return false;
+        };
+        self.state.collapsed_groups.remove(&id);
+        self.prune_collapsed_groups();
+        self.state.status_message = Some(format!("Grouped {} panels", indices.len()));
+        true
+    }
+
+    /// Dissolves every group touched by the selection. Returns whether a
+    /// command was recorded.
+    pub fn ungroup_selected(&mut self) -> bool {
+        let indices = self.state.selected_indices();
+        if indices.is_empty() || !self.state.engine.ungroup_panels(&indices) {
+            return false;
+        }
+        self.prune_collapsed_groups();
+        self.state.status_message = Some("Ungrouped panels".into());
+        true
+    }
+
+    /// Drops collapsed-group entries whose group no longer exists.
+    fn prune_collapsed_groups(&mut self) {
+        self.state
+            .collapsed_groups
+            .retain(|id| self.state.engine.group(*id).is_some());
+    }
+
+    /// Hides or shows every member of a group.
+    pub fn toggle_group_hidden(&mut self, id: GroupId) {
+        let members = self.state.engine.group_members(id);
+        if members.is_empty() {
+            return;
+        }
+        if members
+            .iter()
+            .all(|index| self.state.hidden.contains(index))
+        {
+            for index in members {
+                self.state.hidden.remove(&index);
+            }
+        } else {
+            self.hide_panels(&members);
+        }
+    }
+
+    /// Snapshot of the selected panels at the start of a gesture.
+    fn anchors_for(&self, indices: &[usize]) -> Vec<(usize, Panel)> {
+        indices
+            .iter()
+            .filter_map(|index| {
+                self.state
+                    .engine
+                    .panel(*index)
+                    .map(|panel| (*index, panel.clone()))
+            })
+            .collect()
+    }
+
     /// The CommandManager movement command: acts along the room's fixed axis and
     /// continues to the limit.
     pub fn move_selected(&mut self, direction: MoveDirection) {
+        let indices = self.state.selected_indices();
+        if self.selected_group().is_some() {
+            let anchors = self.anchors_for(&indices);
+            let (axis, sign) = direction.axis_and_sign();
+            let room = self.state.engine.project().room;
+            let changes = move_selection_to_limit(
+                &anchors,
+                self.state.engine.panels(),
+                &room,
+                axis,
+                sign,
+                self.state.engine.collision_mode(),
+                self.state.shift_held,
+            );
+            if !changes.is_empty() {
+                self.state.engine.replace_panels(changes, EditKind::Move);
+                self.refresh_conflicts();
+            }
+            return;
+        }
         let Some(index) = self.state.selected else {
             return;
         };
@@ -513,6 +671,39 @@ impl RootView {
     /// View. The move is still clamped by the collision mode: Shift scales the
     /// step, it is not the pointer gesture's collision bypass (ADR-0007).
     pub fn nudge_selected(&mut self, dir: KeyboardMove, step: KeyboardStep) {
+        let indices = self.state.selected_indices();
+        if self.selected_group().is_some() {
+            let anchors = self.anchors_for(&indices);
+            let camera = self.state.camera;
+            let (right, up) = camera.screen_basis();
+            let (axis, sign) = keyboard_move_axes(self.state.engine.view(), right, up, dir);
+            let room = self.state.engine.project().room;
+            let mode = self.state.engine.collision_mode();
+            let changes = match step {
+                KeyboardStep::Millimetres(distance) => move_selection(
+                    &anchors,
+                    self.state.engine.panels(),
+                    &room,
+                    Vec3::ZERO.with_component(axis.index(), sign * distance),
+                    mode,
+                    false,
+                ),
+                KeyboardStep::ToLimit => move_selection_to_limit(
+                    &anchors,
+                    self.state.engine.panels(),
+                    &room,
+                    axis,
+                    sign,
+                    mode,
+                    false,
+                ),
+            };
+            if !changes.is_empty() {
+                self.state.engine.replace_panels(changes, EditKind::Move);
+                self.refresh_conflicts();
+            }
+            return;
+        }
         let Some(index) = self.state.selected else {
             return;
         };
@@ -555,6 +746,11 @@ impl RootView {
     /// Every stored index above the deleted one shifts down, so the
     /// multi-selection is remapped instead of keeping stale indices.
     pub fn delete_selected(&mut self) {
+        if self.selected_group().is_some() {
+            let indices = self.state.selected_indices();
+            self.delete_selected_panels(&indices);
+            return;
+        }
         let Some(index) = self.state.selected else {
             return;
         };
@@ -594,6 +790,7 @@ impl RootView {
         if self.state.engine.undo() {
             self.refresh_conflicts();
             self.prune_hidden();
+            self.prune_collapsed_groups();
         }
     }
 
@@ -602,7 +799,48 @@ impl RootView {
         if self.state.engine.redo() {
             self.refresh_conflicts();
             self.prune_hidden();
+            self.prune_collapsed_groups();
         }
+    }
+
+    /// Deletes several panels as one undoable action and re-anchors the
+    /// presentation sets (hidden, selection, hover) to the shorter list.
+    fn delete_selected_panels(&mut self, indices: &[usize]) {
+        let mut removed: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|index| *index < self.state.engine.panels().len())
+            .collect();
+        removed.sort_unstable();
+        removed.dedup();
+        if removed.is_empty() {
+            return;
+        }
+        let old_hidden = std::mem::take(&mut self.state.hidden);
+        if !self.state.engine.delete_panels(&removed) {
+            self.state.hidden = old_hidden;
+            return;
+        }
+        let removed_set: std::collections::BTreeSet<usize> = removed.iter().copied().collect();
+        self.state.hidden = old_hidden
+            .into_iter()
+            .filter(|index| !removed_set.contains(index))
+            .map(|index| {
+                index
+                    - removed_set
+                        .iter()
+                        .filter(|removed| **removed < index)
+                        .count()
+            })
+            .collect();
+        self.state.multi_selected.clear();
+        self.state.selected = None;
+        self.state.context_menu = None;
+        self.context_rect = Rect::ZERO;
+        self.hover = None;
+        self.state.status_message = Some(format!("Deleted {} panels", removed.len()));
+        self.prune_collapsed_groups();
+        self.refresh_conflicts();
     }
 
     /// Drops hidden indices the document no longer has. Undo and redo can move
@@ -712,6 +950,7 @@ impl RootView {
         self.state.open_menu = None;
         self.state.arming_add_panel = false;
         self.state.hidden.clear();
+        self.state.collapsed_groups.clear();
         self.state.context_menu = None;
         self.context_rect = Rect::ZERO;
         self.interaction = Gesture::None;
@@ -923,7 +1162,10 @@ impl RootView {
         if matches!(gesture, Gesture::None) {
             return;
         }
-        if matches!(gesture, Gesture::Drag { .. } | Gesture::Resize { .. }) {
+        if matches!(
+            gesture,
+            Gesture::Drag { .. } | Gesture::Resize { .. } | Gesture::GroupResize { .. }
+        ) {
             self.refresh_conflicts();
         }
     }
@@ -1006,6 +1248,17 @@ impl RootView {
     /// call — the camera is part of the input, so orbiting rebuilds them.
     /// A hidden panel has no handles: it is not in the scene.
     pub fn resize_handles(&self) -> Vec<ResizeHandle> {
+        if let Some(id) = self.selected_group() {
+            let members: Vec<Panel> = self
+                .visible_group_members(id)
+                .into_iter()
+                .filter_map(|index| self.state.engine.panel(index).cloned())
+                .collect();
+            let Some(aabb) = union_of(&members) else {
+                return Vec::new();
+            };
+            return ResizeHandle::for_group(&aabb, &members, &self.state.camera);
+        }
         let Some(index) = self.state.selected else {
             return Vec::new();
         };
@@ -1079,6 +1332,35 @@ impl RootView {
         true
     }
 
+    /// Applies a side-handle drag to the selected group's box. The anchors are
+    /// the members at the start of the gesture, so every move resolves from the
+    /// same state. Undoable as one Resize command.
+    pub fn apply_group_resize(
+        &mut self,
+        anchors: &[(usize, Panel)],
+        handle: &ResizeHandle,
+        target: Vec3,
+    ) -> bool {
+        let Some((axis, sign)) = handle.axes.first().copied() else {
+            return false;
+        };
+        let Some(changes) = pro100r_engine::movement::resize_group(
+            anchors,
+            self.state.engine.panels(),
+            &self.state.engine.project().room,
+            axis,
+            sign,
+            target.component(axis.index()),
+            self.state.engine.collision_mode(),
+            self.state.shift_held,
+        ) else {
+            return false;
+        };
+        let changed = self.state.engine.replace_panels(changes, EditKind::Resize);
+        self.refresh_conflicts();
+        changed
+    }
+
     /// Aligns every other selected panel to the primary (last selected) panel's
     /// bottom or top face along Z. One undoable command for the whole selection.
     pub fn align_selected(&mut self, side: AlignSide) -> bool {
@@ -1142,6 +1424,7 @@ impl RootView {
         self.state.arming_add_panel = false;
         self.state.settings = None;
         self.state.hidden.clear();
+        self.state.collapsed_groups.clear();
         self.state.context_menu = None;
         self.context_rect = Rect::ZERO;
         // The dockers hang over the scene, so the fit keeps the room clear of
@@ -1199,6 +1482,12 @@ impl RootView {
                 }
                 Key::N => self.request_new(),
                 Key::O => self.begin_open(),
+                Key::G if modifiers.shift => {
+                    self.ungroup_selected();
+                }
+                Key::G => {
+                    self.group_selected();
+                }
                 _ => {}
             }
             return;
@@ -1262,6 +1551,26 @@ fn screen_direction(key: Key) -> Option<KeyboardMove> {
         Key::ArrowRight | Key::D => Some(KeyboardMove::Right),
         _ => None,
     }
+}
+
+/// The union of the panels' boxes. `None` for an empty slice.
+fn union_of(panels: &[Panel]) -> Option<Aabb> {
+    let mut boxes = panels.iter().map(Panel::aabb);
+    let first = boxes.next()?;
+    Some(boxes.fold(first, |union, aabb| {
+        Aabb::new(
+            Vec3::new(
+                union.min.x.min(aabb.min.x),
+                union.min.y.min(aabb.min.y),
+                union.min.z.min(aabb.min.z),
+            ),
+            Vec3::new(
+                union.max.x.max(aabb.max.x),
+                union.max.y.max(aabb.max.y),
+                union.max.z.max(aabb.max.z),
+            ),
+        )
+    }))
 }
 
 /// The floating card shown with a multi-selection: align the other selected
@@ -2237,5 +2546,35 @@ mod tests {
                 "corner {corner:?} is off-screen"
             );
         }
+    }
+    #[test]
+    fn deleting_a_selected_group_removes_every_member_in_one_step() {
+        let mut r = root();
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+            .unwrap();
+        r.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1200.0, 0.0))
+            .unwrap();
+        r.state.select_only(0);
+        r.state.toggle_selection(1);
+        assert!(r.group_selected(), "the fixture must group the two panels");
+        assert_eq!(r.state.engine.groups().len(), 1);
+
+        r.delete_selected();
+        assert_eq!(
+            r.state.engine.panels().len(),
+            0,
+            "every member of the group is deleted"
+        );
+        assert_eq!(
+            r.state.engine.groups().len(),
+            1,
+            "the group entity stays so undo can restore membership"
+        );
+        assert_eq!(r.state.selection_count(), 0);
+
+        r.undo();
+        assert_eq!(r.state.engine.panels().len(), 2);
+        let id = r.state.engine.groups()[0].id;
+        assert_eq!(r.state.engine.group_members(id), vec![0, 1]);
     }
 }

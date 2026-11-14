@@ -75,9 +75,44 @@ panel in translucent blue with bold black edges.
 
 More than one selected panel, built by Shift+clicking. A plain click replaces the
 selection with the clicked panel. When a multi-selection exists, a floating Docker
-in the top-left of the Viewport offers **Align Bottom** and **Align Top**, which
+in the top-left of the free Viewport area offers **Align Bottom** and **Align Top**, which
 move every other selected panel to the primary panel's bottom (`min Z`) or top
 (`max Z`) face as one undoable command.
+
+### Group selection
+
+Clicking any panel of a Group selects every visible member of that group, with the
+clicked panel as the primary. Ctrl/Cmd-clicking a panel adds or removes only that
+panel, which is how a single member is selected for editing. A selection is a
+group selection exactly when it equals all of the group's visible members; only
+then do the group box, its resize handles and rigid movement apply.
+
+## Group
+
+A named set of Panels that moves and stretches as one object. Groups are flat — a
+group contains panels, never another group — and a panel belongs to at most one
+group. Membership is stored on the panel (`Panel.group`); the project owns the
+group's identity and name. Grouping and ungrouping are undoable Commands. Groups
+are saved with the project; older files load with no groups.
+
+_Avoid_: assembly, cluster, container
+
+## Group box
+
+The axis-aligned box enclosing a Group's visible panels, drawn as edges around
+the group while the group is selected (strongly) or one of its panels is hovered
+(faintly). A group with fewer than two visible panels has no box.
+
+## Group stretch
+
+Resizing a Group from a side handle of its Group box. The opposite side stays
+fixed. Along the dragged axis the group's spans are split into **fixed spans**
+(panels whose size there cannot change: thickness-aligned or locked dimensions)
+and **free spans** (gaps and the lengths of panels that can stretch). Only the
+free spans scale, so a cabinet's 18 mm sides keep their thickness while its
+shelves absorb the whole growth and touching parts stay touching. Basic mode
+stops growth at the room wall or the first outside neighbour; Shift bypasses the
+check. One undoable Resize command.
 
 ## Resize handle
 
@@ -233,9 +268,12 @@ command is declared once and appears everywhere.
 ### FeatureManager
 
 The Docker on the left that shows the project's structure: the project name, the
-Room's dimensions, and every Panel. It is a read-only view of the engine:
-clicking a row selects that Panel (Ctrl/Cmd-click extends the selection) and
-double-clicking opens the PropertyManager.
+Room's dimensions, every Group (a foldable row with its panels indented below it)
+and every ungrouped Panel. It is a read-only view of the engine: clicking a row
+selects that Panel or Group (Ctrl/Cmd-click extends the selection) and
+double-clicking a Panel opens the PropertyManager. A group's eye hides or
+restores every member; the disclosure triangle folds the group without changing
+the selection. The fold state is presentation-only and not saved.
 
 _Avoid_: Browser, tree view, design tree
 

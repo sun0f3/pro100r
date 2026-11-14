@@ -1,7 +1,9 @@
 use pro100r_core::decor::WOOD;
-use pro100r_core::document::{CollisionMode, Material, Orientation, Panel, Project, Room, View};
+use pro100r_core::document::{
+    CollisionMode, Group, GroupId, Material, Orientation, Panel, Project, Room, View,
+};
 use pro100r_core::geometry::Vec3;
-use pro100r_core::io::schema::ProjectFile;
+use pro100r_core::io::schema::{LoadError, ProjectFile};
 use pro100r_core::io::storage;
 
 fn sample_project() -> (Project, View, CollisionMode) {
@@ -162,4 +164,77 @@ fn an_old_file_without_decor_loads_flat() {
     let parsed: ProjectFile = serde_json::from_value(json).unwrap();
     let (restored, _, _) = parsed.into_project().unwrap();
     assert_eq!(restored.panels[0].decor, pro100r_core::decor::FLAT);
+}
+
+/// A project with a two-panel group.
+fn grouped_project() -> Project {
+    let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+    let mut project = Project::new("Шкаф", room);
+    let group = Group::new(GroupId::new(7), "Frame");
+    for x in [1000.0, 2000.0] {
+        let mut panel = Panel::new(Vec3::new(x, 1000.0, 800.0), Orientation::LengthAlongZ);
+        panel.group = Some(group.id);
+        project.panels.push(panel);
+    }
+    project.groups.push(group);
+    project
+}
+
+#[test]
+fn groups_survive_a_json_round_trip() {
+    let project = grouped_project();
+    let file = ProjectFile::from_project(&project, View::Perspective, CollisionMode::Basic);
+    let json = serde_json::to_string_pretty(&file).unwrap();
+    let parsed: ProjectFile = serde_json::from_str(&json).unwrap();
+    let (restored, _, _) = parsed.into_project().unwrap();
+
+    assert_eq!(restored.groups.len(), 1);
+    assert_eq!(restored.groups[0].name, "Frame");
+    assert_eq!(restored.groups[0].id, GroupId::new(7));
+    assert_eq!(restored.panels[0].group, Some(GroupId::new(7)));
+    assert_eq!(restored.panels[1].group, Some(GroupId::new(7)));
+}
+
+#[test]
+fn an_old_file_without_groups_loads_with_no_groups() {
+    let project = grouped_project();
+    let file = ProjectFile::from_project(&project, View::Perspective, CollisionMode::Basic);
+    let mut json = serde_json::to_value(&file).unwrap();
+    json.as_object_mut()
+        .expect("a project object")
+        .remove("groups");
+    for panel in json["panels"].as_array_mut().expect("panels") {
+        panel.as_object_mut().expect("a panel").remove("group");
+    }
+    let parsed: ProjectFile = serde_json::from_value(json).unwrap();
+    let (restored, _, _) = parsed.into_project().unwrap();
+    assert!(restored.groups.is_empty());
+    assert!(restored.panels.iter().all(|panel| panel.group.is_none()));
+}
+
+#[test]
+fn a_panel_naming_a_missing_group_is_rejected() {
+    let project = grouped_project();
+    let file = ProjectFile::from_project(&project, View::Perspective, CollisionMode::Basic);
+    let mut json = serde_json::to_value(&file).unwrap();
+    json["groups"] = serde_json::json!([]);
+    let parsed: ProjectFile = serde_json::from_value(json).unwrap();
+    assert!(matches!(
+        parsed.into_project(),
+        Err(LoadError::Invalid(message)) if message.contains("missing group")
+    ));
+}
+
+#[test]
+fn duplicate_group_ids_are_rejected() {
+    let project = grouped_project();
+    let file = ProjectFile::from_project(&project, View::Perspective, CollisionMode::Basic);
+    let mut json = serde_json::to_value(&file).unwrap();
+    let group = json["groups"][0].clone();
+    json["groups"] = serde_json::json!([group.clone(), group]);
+    let parsed: ProjectFile = serde_json::from_value(json).unwrap();
+    assert!(matches!(
+        parsed.into_project(),
+        Err(LoadError::Invalid(message)) if message.contains("duplicate group id")
+    ));
 }

@@ -7,14 +7,14 @@
 
 use egui::{Color32, Context, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
 use pro100r_core::document::{Axis, Panel};
-use pro100r_core::geometry::Vec3;
+use pro100r_core::geometry::{Aabb, Vec3};
 use pro100r_core::scene::camera::Camera;
 use pro100r_core::scene::options::SceneOptions;
 use pro100r_core::scene::pick::{nearest_face, pick_panel_hit_visible, pick_surface};
 use pro100r_core::scene::render::RenderScene;
 use pro100r_core::theme;
 use pro100r_core::theme::Tokens;
-use pro100r_engine::movement::move_on_plane;
+use pro100r_engine::movement::{move_on_plane, move_selection};
 use pro100r_engine::EditKind;
 
 use crate::app::shell::RootView;
@@ -94,6 +94,48 @@ impl ResizeHandle {
     }
 }
 
+impl ResizeHandle {
+    /// The side handles of a group's box on its camera-facing face: one per
+    /// in-plane axis that at least one visible member can stretch along.
+    /// Each handle resizes the group along exactly one axis (ADR-0008's
+    /// geometry, applied to the box instead of a panel).
+    pub fn for_group(aabb: &Aabb, members: &[Panel], camera: &Camera) -> Vec<ResizeHandle> {
+        let normal = nearest_face(aabb, camera);
+        let normal_index = normal.index();
+        let camera_on_max =
+            camera.position().component(normal_index) >= aabb.center().component(normal_index);
+        let face_coord = if camera_on_max {
+            aabb.max.component(normal_index)
+        } else {
+            aabb.min.component(normal_index)
+        };
+        let mut handles = Vec::new();
+        for axis in normal.other_two() {
+            if !members.iter().any(|panel| panel.is_stretchable_along(axis)) {
+                continue;
+            }
+            let axis_index = axis.index();
+            for (at_max, sign) in [(true, 1.0), (false, -1.0)] {
+                let side = if at_max {
+                    aabb.max.component(axis_index)
+                } else {
+                    aabb.min.component(axis_index)
+                };
+                let position = aabb
+                    .center()
+                    .with_component(axis_index, side)
+                    .with_component(normal_index, face_coord);
+                handles.push(ResizeHandle {
+                    position,
+                    normal,
+                    axes: vec![(axis, sign)],
+                });
+            }
+        }
+        handles
+    }
+}
+
 /// Whether the panel dimension running along `axis` is locked.
 fn panel_axis_locked(panel: &Panel, axis: Axis) -> bool {
     if panel.axis_for_length() == axis {
@@ -124,15 +166,24 @@ pub enum Gesture {
     },
     /// A drag of the already-selected panel: the anchor is the panel at the
     /// gesture start and the hit point on the drag plane through its centre.
+    /// `anchors` holds every selected panel at the gesture start; more than
+    /// one means the whole selection moves rigidly.
     Drag {
         index: usize,
         anchor_panel: Panel,
         anchor_hit: Vec3,
+        anchors: Vec<(usize, Panel)>,
     },
     /// A drag of a side resize handle on the selected panel.
     Resize {
         index: usize,
         anchor_panel: Panel,
+        handle: ResizeHandle,
+    },
+    /// A drag of a side resize handle on the selected group's box. The
+    /// anchors are the selected members at the gesture start.
+    GroupResize {
+        anchors: Vec<(usize, Panel)>,
         handle: ResizeHandle,
     },
 }
@@ -257,8 +308,20 @@ fn apply_input(
             root.cancel_view_animation();
             if modifiers.alt {
                 root.interaction = Gesture::Orbit;
-            } else if let Some(handle) = resize_handle_at(&root.state, local(pos), size) {
-                if let Some(index) = root.state.selected {
+            } else if let Some(handle) = resize_handle_at(root, local(pos), size) {
+                if let Some(_group) = root.selected_group() {
+                    let indices = root.state.selected_indices();
+                    let anchors: Vec<(usize, Panel)> = indices
+                        .iter()
+                        .filter_map(|index| {
+                            root.state
+                                .engine
+                                .panel(*index)
+                                .map(|panel| (*index, panel.clone()))
+                        })
+                        .collect();
+                    root.interaction = Gesture::GroupResize { anchors, handle };
+                } else if let Some(index) = root.state.selected {
                     if let Some(panel) = root.state.engine.panel(index).cloned() {
                         root.interaction = Gesture::Resize {
                             index,
@@ -339,7 +402,7 @@ fn apply_input(
             if let Some(pos) = pos {
                 if dist(pos, start) > CLICK_SLOP {
                     if let Some(index) = panel {
-                        if let Some(gesture) = begin_drag(&root.state, index, start_local, size) {
+                        if let Some(gesture) = begin_drag(root, index, start_local, size) {
                             root.interaction = gesture;
                             apply_drag(root, local(pos), size);
                         }
@@ -352,7 +415,7 @@ fn apply_input(
                 apply_drag(root, local(pos), size);
             }
         }
-        Gesture::Resize { .. } => {
+        Gesture::Resize { .. } | Gesture::GroupResize { .. } => {
             if let Some(pos) = pos {
                 apply_handle_drag(root, local(pos), size);
             }
@@ -389,7 +452,7 @@ fn finish_primary(
             let picked = pick_visible(root, local, size);
             if double {
                 if let Some(index) = picked {
-                    root.state.select_only(index);
+                    root.select_panel(index, false);
                 } else {
                     root.state.clear_selection();
                 }
@@ -407,18 +470,18 @@ fn finish_primary(
                         root.add_panel_at(surface, hit);
                     }
                 }
-            } else if modifiers.shift {
+            } else if modifiers.shift || modifiers.command {
                 if let Some(index) = picked {
-                    root.state.toggle_selection(index);
+                    root.select_panel(index, true);
                 }
             } else if let Some(index) = picked {
-                root.state.select_only(index);
+                root.select_panel(index, false);
             } else {
                 root.state.clear_selection();
             }
             root.hover = picked;
         }
-        Gesture::Drag { .. } | Gesture::Resize { .. } => {
+        Gesture::Drag { .. } | Gesture::Resize { .. } | Gesture::GroupResize { .. } => {
             root.hover = pick_visible(root, local, size);
             root.refresh_conflicts();
         }
@@ -448,11 +511,12 @@ fn zoom_anchor(state: &crate::app::AppState, local: (f64, f64), size: (f64, f64)
 /// Starts a panel drag on the selected panel: the press ray hits the plane
 /// through the panel's centre, parallel to its camera-facing face.
 fn begin_drag(
-    state: &crate::app::AppState,
+    root: &RootView,
     index: usize,
     press_local: (f64, f64),
     size: (f64, f64),
 ) -> Option<Gesture> {
+    let state = &root.state;
     let panel = state.engine.panel(index)?.clone();
     let (origin, dir) = state.camera.unproject(press_local, size)?;
     let normal = nearest_face(&panel.aabb(), &state.camera);
@@ -466,10 +530,25 @@ fn begin_drag(
     if t <= 0.0 {
         return None;
     }
+    let anchors: Vec<(usize, Panel)> = if root.selected_group().is_some() {
+        state
+            .selected_indices()
+            .into_iter()
+            .filter_map(|selected| {
+                state
+                    .engine
+                    .panel(selected)
+                    .map(|panel| (selected, panel.clone()))
+            })
+            .collect()
+    } else {
+        vec![(index, panel.clone())]
+    };
     Some(Gesture::Drag {
         index,
         anchor_panel: panel,
         anchor_hit: origin + dir * t,
+        anchors,
     })
 }
 
@@ -480,6 +559,7 @@ fn apply_drag(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
         index,
         anchor_panel,
         anchor_hit,
+        anchors,
     } = root.interaction.clone()
     else {
         return;
@@ -500,56 +580,70 @@ fn apply_drag(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
     }
     let hit = origin + dir * t;
     let delta = (hit - anchor_hit).with_component(axis, 0.0);
-    let position = move_on_plane(
-        &anchor_panel,
-        index,
-        root.state.engine.panels(),
-        &root.state.engine.project().room,
-        delta,
-        root.state.engine.collision_mode(),
-        root.state.shift_held,
-    );
-    let mut panel = anchor_panel;
-    panel.position = position;
-    root.state
-        .engine
-        .replace_panel(index, panel, EditKind::Move);
+    if anchors.len() > 1 {
+        let changes = move_selection(
+            &anchors,
+            root.state.engine.panels(),
+            &root.state.engine.project().room,
+            delta,
+            root.state.engine.collision_mode(),
+            root.state.shift_held,
+        );
+        if !changes.is_empty() {
+            root.state.engine.replace_panels(changes, EditKind::Move);
+        }
+    } else {
+        let position = move_on_plane(
+            &anchor_panel,
+            index,
+            root.state.engine.panels(),
+            &root.state.engine.project().room,
+            delta,
+            root.state.engine.collision_mode(),
+            root.state.shift_held,
+        );
+        let mut panel = anchor_panel;
+        panel.position = position;
+        root.state
+            .engine
+            .replace_panel(index, panel, EditKind::Move);
+    }
     root.refresh_conflicts();
     root.hover = Some(index);
 }
 
 /// The side handle under the pointer, if any.
-fn resize_handle_at(
-    state: &crate::app::AppState,
-    local: (f64, f64),
-    size: (f64, f64),
-) -> Option<ResizeHandle> {
-    let index = state.selected?;
-    let panel = state.engine.panel(index)?;
-    ResizeHandle::for_panel(panel, &state.camera)
-        .into_iter()
-        .find(|handle| {
-            let Some((x, y)) = state.camera.project(handle.position, size) else {
-                return false;
-            };
-            ((x - local.0).powi(2) + (y - local.1).powi(2)).sqrt() <= HANDLE_HIT_RADIUS
-        })
+fn resize_handle_at(root: &RootView, local: (f64, f64), size: (f64, f64)) -> Option<ResizeHandle> {
+    root.resize_handles().into_iter().find(|handle| {
+        let Some((x, y)) = root.state.camera.project(handle.position, size) else {
+            return false;
+        };
+        ((x - local.0).powi(2) + (y - local.1).powi(2)).sqrt() <= HANDLE_HIT_RADIUS
+    })
 }
 
 /// Applies a side-handle drag: the pointer ray crosses the camera-facing
 /// face's plane, and the dragged side follows that hit point on its axis.
 fn apply_handle_drag(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
-    let Gesture::Resize {
-        index,
-        anchor_panel,
-        handle,
-    } = root.interaction.clone()
-    else {
-        return;
+    let (handle, index, anchors) = match root.interaction.clone() {
+        Gesture::Resize {
+            index,
+            anchor_panel,
+            handle,
+        } => {
+            if root.state.selected != Some(index) {
+                return;
+            }
+            (handle, index, vec![(index, anchor_panel)])
+        }
+        Gesture::GroupResize { anchors, handle } => {
+            let Some((index, _)) = anchors.first() else {
+                return;
+            };
+            (handle, *index, anchors)
+        }
+        _ => return,
     };
-    if root.state.selected != Some(index) {
-        return;
-    }
     let Some((origin, dir)) = root.state.camera.unproject(local, size) else {
         return;
     };
@@ -564,7 +658,12 @@ fn apply_handle_drag(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
         return;
     }
     let target = origin + dir * t;
-    if root.apply_handle_resize(&anchor_panel, &handle, target) {
+    let applied = if anchors.len() > 1 {
+        root.apply_group_resize(&anchors, &handle, target)
+    } else {
+        root.apply_handle_resize(&anchors[0].1, &handle, target)
+    };
+    if applied {
         root.hover = Some(index);
     }
 }

@@ -2,7 +2,9 @@ use crate::document::panel::{DimensionLocks, Material, Orientation, Panel};
 use crate::document::project::Project;
 use crate::document::room::{Room, RoomError};
 use crate::document::session::{CollisionMode, View};
+use crate::document::{Group, GroupId};
 use crate::geometry::Vec3;
+use std::collections::BTreeSet;
 
 /// The schema version written into every saved project. Bump on a breaking
 /// change to the format; loaders must handle older versions explicitly.
@@ -25,6 +27,9 @@ pub struct ProjectFile {
     pub name: String,
     pub room: RoomFile,
     pub panels: Vec<PanelFile>,
+    /// Missing in older files: they load with no groups.
+    #[serde(default)]
+    pub groups: Vec<Group>,
     pub view: View,
     pub collision_mode: CollisionMode,
 }
@@ -50,6 +55,9 @@ pub struct PanelFile {
     pub decor: u8,
     pub name: Option<String>,
     pub locks: LocksFile,
+    /// Missing in older files: the panel belongs to no group.
+    #[serde(default)]
+    pub group: Option<GroupId>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -92,8 +100,10 @@ impl ProjectFile {
                         width: p.locks.width,
                         thickness: p.locks.thickness,
                     },
+                    group: p.group,
                 })
                 .collect(),
+            groups: project.groups.clone(),
             view,
             collision_mode,
         }
@@ -111,7 +121,25 @@ impl ProjectFile {
         let room = Room::new(self.room.width, self.room.depth, self.room.height)
             .map_err(|error| LoadError::Invalid(format!("invalid room: {error:?}")))?;
         let mut project = Project::new(self.name, room);
+        let mut group_ids = BTreeSet::new();
+        for group in &self.groups {
+            if !group_ids.insert(group.id) {
+                return Err(LoadError::Invalid(format!(
+                    "duplicate group id {}",
+                    group.id.get()
+                )));
+            }
+        }
+        project.groups = self.groups;
         for (index, panel) in self.panels.into_iter().enumerate() {
+            if let Some(group) = panel.group {
+                if !group_ids.contains(&group) {
+                    return Err(LoadError::Invalid(format!(
+                        "panel {index} names missing group {}",
+                        group.get()
+                    )));
+                }
+            }
             let [x, y, z] = panel.position;
             let mut rebuilt = Panel::new(Vec3::new(x, y, z), panel.orientation);
             rebuilt.length = panel.length;
@@ -126,6 +154,7 @@ impl ProjectFile {
                 width: panel.locks.width,
                 thickness: panel.locks.thickness,
             };
+            rebuilt.group = panel.group;
             if rebuilt.length <= 0.0 || rebuilt.width <= 0.0 || rebuilt.thickness <= 0.0 {
                 return Err(LoadError::Invalid(format!(
                     "panel {index} has a non-positive dimension"
