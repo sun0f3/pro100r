@@ -1,0 +1,130 @@
+//! The viewport's context menus.
+//!
+//! A right-click on a panel opens that panel's menu, where it can be hidden
+//! temporarily. A right-click on empty viewport space opens the viewport menu,
+//! where every hidden panel can be shown again. The menu is a foreground card,
+//! so no docker ever covers it, and it publishes its rectangle so the viewport
+//! can ignore clicks that belong to it.
+
+use egui::{PointerButton, Rect, Ui};
+
+use crate::app::shell::RootView;
+use crate::app::ContextTarget;
+use crate::ui_kit::{frame, registry, widgets};
+
+/// The card's width, in logical pixels.
+const WIDTH: f32 = 232.0;
+
+/// A row the user picked.
+enum Action {
+    Hide(usize),
+    ShowAll,
+}
+
+/// Paints the open context menu, if any, and applies the picked row.
+pub fn show(root: &mut RootView, ui: &mut Ui) {
+    let Some(menu) = root.state.context_menu else {
+        root.context_rect = Rect::ZERO;
+        return;
+    };
+    let screen = ui.ctx().screen_rect();
+    // Keep the card inside the window. The height estimate only decides where
+    // the card is clamped; it does not affect the layout.
+    let max_x = (screen.right() - WIDTH - 4.0).max(screen.left() + 4.0);
+    let pos = egui::pos2(
+        menu.pos.x.clamp(screen.left() + 4.0, max_x),
+        menu.pos.y.clamp(
+            screen.top() + 4.0,
+            (screen.bottom() - 120.0).max(screen.top() + 4.0),
+        ),
+    );
+
+    let hidden_count = root.state.hidden.len();
+    let mut action = None;
+    frame::popup(ui, "context-menu", pos, WIDTH, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        match menu.target {
+            ContextTarget::Panel(index) => {
+                let name = panel_name(root, index);
+                widgets::muted(ui, &name);
+                widgets::menu_separator(ui);
+                if widgets::menu_row(
+                    ui,
+                    "context-hide-panel",
+                    "Hide Temporarily",
+                    "",
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    action = Some(Action::Hide(index));
+                }
+                if hidden_count > 0
+                    && widgets::menu_row(
+                        ui,
+                        "context-show-all",
+                        "Show All Hidden Panels",
+                        "",
+                        true,
+                        false,
+                    )
+                    .clicked()
+                {
+                    action = Some(Action::ShowAll);
+                }
+            }
+            ContextTarget::Empty => {
+                widgets::muted(ui, "Viewport");
+                widgets::menu_separator(ui);
+                let can_show = hidden_count > 0;
+                let clicked = widgets::menu_row(
+                    ui,
+                    "context-show-all",
+                    "Show All Hidden Panels",
+                    "",
+                    can_show,
+                    false,
+                )
+                .clicked();
+                if can_show && clicked {
+                    action = Some(Action::ShowAll);
+                }
+            }
+        }
+    });
+    root.context_rect = registry::rect_of("context-menu").unwrap_or(Rect::ZERO);
+
+    if let Some(action) = action {
+        match action {
+            Action::Hide(index) => root.hide_panel(index),
+            Action::ShowAll => root.show_all_hidden(),
+        }
+        root.close_context_menu();
+        return;
+    }
+
+    // A primary click outside the card dismisses the menu. Clicks inside it
+    // belong to its rows and were handled above.
+    let pressed = ui
+        .ctx()
+        .input(|input| input.pointer.button_pressed(PointerButton::Primary));
+    let pointer = ui.ctx().input(|input| input.pointer.interact_pos());
+    if pressed && pointer.is_some_and(|pos| !root.context_rect.contains(pos)) {
+        root.close_context_menu();
+    }
+}
+
+/// The panel's display name for the menu header.
+fn panel_name(root: &RootView, index: usize) -> String {
+    root.state
+        .engine
+        .panel(index)
+        .map(|panel| {
+            panel
+                .name
+                .clone()
+                .unwrap_or_else(|| panel.generated_name(index))
+        })
+        .unwrap_or_else(|| format!("Panel {}", index + 1))
+}

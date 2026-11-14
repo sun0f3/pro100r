@@ -156,6 +156,20 @@ impl<T: Frame> Harness<T> {
         self.click_at_with(pos, Modifiers::NONE);
     }
 
+    /// Right-clicks at `pos`: the press and release that open a context menu.
+    pub fn right_click_at(&mut self, pos: Pos2) {
+        self.run(vec![Event::PointerMoved(pos)]);
+        self.press_at(pos, PointerButton::Secondary, Modifiers::NONE);
+        self.release_at(pos, PointerButton::Secondary, Modifiers::NONE);
+        self.run(vec![Event::PointerMoved(pos)]);
+    }
+
+    /// Right-clicks the centre of the widget named `id`.
+    pub fn right_click(&mut self, id: &str) {
+        let pos = self.center(id);
+        self.right_click_at(pos);
+    }
+
     /// Clicks at `pos` with the left button and `modifiers`.
     ///
     /// The pointer has to be seen over the widget on the frame before the

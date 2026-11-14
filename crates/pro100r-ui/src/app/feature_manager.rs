@@ -6,6 +6,10 @@
 //! The tree is a read-only view of the engine: it never mutates the document.
 //! Clicking a panel selects it; Ctrl/Cmd-click toggles it into the
 //! multi-selection; double-clicking opens the PropertyManager.
+//!
+//! Each row carries an eye in the visibility column: an open eye for a visible
+//! panel, the same eye struck through for a panel that is temporarily hidden.
+//! Clicking the eye flips the panel's visibility without selecting it.
 
 use egui::Ui;
 
@@ -34,8 +38,10 @@ pub fn show(root: &mut RootView, ui: &mut Ui, chrome: &Chrome) {
         })
         .collect();
     let selected = root.state.selected_indices();
+    let hidden_count = root.state.hidden.len();
     let mut picked = None;
     let mut opened = None;
+    let mut toggled = None;
 
     frame::area(
         ui,
@@ -52,25 +58,38 @@ pub fn show(root: &mut RootView, ui: &mut Ui, chrome: &Chrome) {
                         room.width, room.depth, room.height
                     ),
                 );
+                if hidden_count > 0 {
+                    widgets::muted(ui, &format!("Hidden: {hidden_count}"));
+                }
                 ui.separator();
                 if rows.is_empty() {
                     widgets::muted(ui, "No panels yet");
                 }
                 for (index, label) in &rows {
-                    let id = format!("feature-panel-{index}");
-                    let active = selected.contains(index);
-                    let response = widgets::button(ui, &id, label, true, active);
-                    if response.double_clicked() {
-                        opened = Some(*index);
-                    } else if response.clicked() {
-                        picked = Some(*index);
-                    }
+                    let hidden = root.state.hidden.contains(index);
+                    ui.horizontal(|ui| {
+                        let eye_id = format!("feature-eye-{index}");
+                        if widgets::eye_toggle(ui, &eye_id, hidden).clicked() {
+                            toggled = Some(*index);
+                        }
+                        let id = format!("feature-panel-{index}");
+                        let active = selected.contains(index);
+                        let response = widgets::tree_row(ui, &id, label, active, hidden);
+                        if response.double_clicked() {
+                            opened = Some(*index);
+                        } else if response.clicked() {
+                            picked = Some(*index);
+                        }
+                    });
                 }
             });
         },
     );
 
-    if let Some(index) = opened {
+    if let Some(index) = toggled {
+        // The eye owns its click: no selection or PropertyManager follows.
+        root.toggle_panel_hidden(index);
+    } else if let Some(index) = opened {
         root.state.select_only(index);
         root.open_settings();
     } else if let Some(index) = picked {

@@ -740,3 +740,181 @@ fn the_property_manager_paints_above_the_dockers() {
         "the dialog (at {dialog_index}) must paint after the ribbon (at {ribbon_index})"
     );
 }
+
+/// Right-clicking a panel opens the panel menu, and "Hide Temporarily" takes
+/// it out of the viewport and out of the selection while keeping it in the
+/// document.
+#[test]
+fn right_clicking_a_panel_hides_it_temporarily() {
+    let mut h = harness_with_panel();
+    h.app.state.clear_selection();
+    h.frame();
+    let centre = h.app.state.engine.panel(0).unwrap().aabb().center();
+    let pos = screen_of(&h, centre);
+    h.right_click_at(pos);
+
+    assert_eq!(
+        h.app.state.selected,
+        Some(0),
+        "right-clicking a panel selects it"
+    );
+    assert!(
+        h.has("context-menu"),
+        "the context menu must open: {:?}",
+        h.ids()
+    );
+    assert!(
+        h.has("context-hide-panel"),
+        "the panel menu must offer Hide Temporarily"
+    );
+
+    h.click("context-hide-panel");
+    assert!(h.app.state.hidden.contains(&0), "the panel must be hidden");
+    assert_eq!(
+        h.app.state.selected, None,
+        "a hidden panel leaves the selection"
+    );
+    assert_eq!(
+        h.app.state.engine.panels().len(),
+        1,
+        "it stays in the document"
+    );
+    assert!(
+        !h.has("context-hide-panel"),
+        "the menu must close after the command"
+    );
+    assert!(
+        h.app.status_text().contains("Hidden: 1"),
+        "the status bar reports the hidden count"
+    );
+}
+
+/// Right-clicking empty viewport space offers to restore every hidden panel.
+#[test]
+fn right_clicking_empty_space_restores_all_hidden_panels() {
+    let mut root = RootView::new(engine());
+    root.add_panel_at(ActiveSurface::Floor, Vec3::new(2000.0, 1500.0, 0.0))
+        .expect("the first panel must be placed");
+    root.add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1200.0, 0.0))
+        .expect("the second panel must be placed");
+    root.hide_panel(0);
+    root.hide_panel(1);
+    let mut h = EditorHarness::new(root);
+    assert_eq!(h.app.hidden_count(), 2);
+
+    h.right_click_at(Pos2::new(SCREEN.x - 40.0, SCREEN.y - 60.0));
+    assert!(
+        h.has("context-menu"),
+        "empty space must open a context menu: {:?}",
+        h.ids()
+    );
+    assert!(
+        h.has("context-show-all"),
+        "the viewport menu must offer to restore hidden panels"
+    );
+
+    h.click("context-show-all");
+    assert_eq!(h.app.hidden_count(), 0, "every hidden panel comes back");
+    assert_eq!(h.app.state.engine.panels().len(), 2);
+}
+
+/// The design tree's eye column hides and restores a panel without selecting
+/// it.
+#[test]
+fn the_dock_eye_hides_and_restores_a_panel() {
+    let mut h = harness_with_panel();
+    h.app.state.clear_selection();
+    h.frame();
+    assert!(h.has("feature-eye-0"), "each panel row carries an eye");
+
+    h.click("feature-eye-0");
+    assert!(
+        h.app.state.hidden.contains(&0),
+        "the eye must hide the panel"
+    );
+    assert_eq!(
+        h.app.state.selected, None,
+        "clicking the eye must not select the panel"
+    );
+
+    assert!(
+        h.has("feature-eye-0"),
+        "the row and its crossed eye stay in the tree"
+    );
+    h.click("feature-eye-0");
+    assert!(
+        !h.app.state.hidden.contains(&0),
+        "clicking the crossed eye restores the panel"
+    );
+}
+
+/// A hidden panel is invisible to the viewport: it cannot be clicked, it has
+/// no resize handles, and it is not drawn in the render scene.
+#[test]
+fn a_hidden_panel_is_not_picked_in_the_viewport() {
+    let mut h = harness_with_panel();
+    let centre = h.app.state.engine.panel(0).unwrap().aabb().center();
+    let pos = screen_of(&h, centre);
+
+    h.app.hide_panel(0);
+    h.frame();
+    // The scene no longer contains the panel.
+    let mut options = SceneOptions::new(h.app.state.engine.view());
+    options.hidden = h.app.state.hidden.iter().copied().collect();
+    let scene = RenderScene::build(
+        h.app.state.engine.project(),
+        &h.app.state.camera,
+        &h.app.state.conflicts,
+        &options,
+    );
+    assert!(scene.panels.is_empty(), "a hidden panel is not drawn");
+
+    h.click_at(pos);
+    assert_eq!(
+        h.app.state.selected, None,
+        "a hidden panel cannot be picked in the scene"
+    );
+
+    // The tree still selects it, but a hidden panel shows no handles.
+    h.click("feature-panel-0");
+    assert_eq!(h.app.state.selected, Some(0));
+    assert!(
+        h.app.resize_handles().is_empty(),
+        "a hidden panel has no resize handles"
+    );
+}
+
+/// Escape closes the context menu before it clears the selection.
+#[test]
+fn escape_closes_the_context_menu() {
+    let mut h = harness_with_panel();
+    let centre = h.app.state.engine.panel(0).unwrap().aabb().center();
+    let pos = screen_of(&h, centre);
+    h.right_click_at(pos);
+    assert!(h.has("context-menu"));
+
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.has("context-menu"), "Escape must dismiss the menu");
+    assert_eq!(
+        h.app.state.selected,
+        Some(0),
+        "closing the menu must not clear the selection"
+    );
+}
+
+/// With nothing hidden, the restore row is greyed out and does nothing: the
+/// menu stays open instead of acting on a disabled command.
+#[test]
+fn a_disabled_restore_row_does_not_act() {
+    let mut h = harness_with_panel();
+    h.right_click_at(Pos2::new(SCREEN.x - 40.0, SCREEN.y - 60.0));
+    assert!(h.has("context-show-all"), "the row is still listed");
+    assert_eq!(h.app.hidden_count(), 0);
+
+    h.click("context-show-all");
+    assert_eq!(h.app.hidden_count(), 0, "the disabled row does nothing");
+    assert!(
+        h.has("context-menu"),
+        "a disabled row must leave the menu open"
+    );
+}

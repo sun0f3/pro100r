@@ -4,6 +4,9 @@
 //! components read it; the actions in [`crate::app::shell`] mutate it; the
 //! engine owns every document mutation and the undo history.
 
+use std::collections::BTreeSet;
+
+use egui::Pos2;
 use pro100r_core::collision::EngineConflictReport;
 use pro100r_core::scene::camera::Camera;
 use pro100r_core::scene::ContactMode;
@@ -13,6 +16,7 @@ use crate::app::property_manager::PanelSettingsState;
 
 pub mod command_manager;
 pub mod commands;
+pub mod context_menu;
 pub mod feature_manager;
 pub mod files;
 pub mod heads_up;
@@ -40,6 +44,22 @@ pub enum ToolbarTab {
 pub struct SaveAsState {
     /// The name being typed, prefilled with the current project name.
     pub name: String,
+}
+
+/// What a viewport context menu acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextTarget {
+    /// The menu belongs to one panel: it can be hidden temporarily.
+    Panel(usize),
+    /// The menu belongs to empty viewport space: hidden panels can be restored.
+    Empty,
+}
+
+/// An open viewport context menu, at the pointer position it was opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextMenu {
+    pub pos: Pos2,
+    pub target: ContextTarget,
 }
 
 /// The root view's state. The authoritative field list for the editor shell.
@@ -72,6 +92,13 @@ pub struct AppState {
     pub contact_mode: ContactMode,
     /// Whether the FeatureManager design tree is docked on the left.
     pub show_feature_manager: bool,
+    /// Panels temporarily hidden from the viewport. Presentation state only —
+    /// not persisted and never part of the undo history. Hiding a panel keeps
+    /// it in the document and in the design tree, where the eye column brings
+    /// it back.
+    pub hidden: BTreeSet<usize>,
+    /// The viewport context menu, if one is open.
+    pub context_menu: Option<ContextMenu>,
     /// The index of the menu bar's open dropdown, if any.
     pub open_menu: Option<usize>,
     /// The Save As dialog's working state. `Some` means the dialog is open.

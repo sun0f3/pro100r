@@ -35,8 +35,8 @@ use pro100r_engine::{EditKind, Engine};
 
 use crate::app::viewport::{Gesture, ResizeHandle};
 use crate::app::{
-    command_manager, feature_manager, files, heads_up, menu_bar, property_manager, status_bar,
-    viewport, AppState, PanelSettingsState, SaveAsState, ToolbarTab,
+    command_manager, context_menu, feature_manager, files, heads_up, menu_bar, property_manager,
+    status_bar, viewport, AppState, ContextTarget, PanelSettingsState, SaveAsState, ToolbarTab,
 };
 use crate::ui_kit::{frame, registry, widgets, Surface};
 
@@ -187,6 +187,9 @@ pub struct RootView {
     pub interaction: Gesture,
     /// The rectangle the scene was painted into last frame: the whole window.
     pub canvas: Rect,
+    /// The rectangle of the open viewport context menu, in the last painted
+    /// frame. The viewport ignores pointer input inside it.
+    pub context_rect: Rect,
     /// The panel under the pointer, for the hover highlight.
     pub hover: Option<usize>,
     /// The camera has been fitted to the real canvas once.
@@ -227,6 +230,8 @@ impl RootView {
                 show_shadows: false,
                 contact_mode: ContactMode::Selected,
                 show_feature_manager: true,
+                hidden: std::collections::BTreeSet::new(),
+                context_menu: None,
                 open_menu: None,
                 save_as: None,
                 open_dialog: false,
@@ -234,6 +239,7 @@ impl RootView {
             },
             interaction: Gesture::None,
             canvas: Rect::ZERO,
+            context_rect: Rect::ZERO,
             hover: None,
             fitted: false,
             view_anim: None,
@@ -286,6 +292,10 @@ impl RootView {
             // (ADR-0006).
             blocked.push(screen);
         }
+        if self.state.context_menu.is_some() && self.context_rect != Rect::ZERO {
+            // The menu's own card takes precedence over the scene under it.
+            blocked.push(self.context_rect);
+        }
 
         // One full-window UI paints the whole workbench in order: the scene
         // first, then every docker over it, then the drop-down menus. Inside a
@@ -313,6 +323,7 @@ impl RootView {
                         align_docker(self, ui, chrome.align);
                     }
                 }
+                context_menu::show(self, ui);
             });
 
         if self.state.settings.is_some() {
@@ -350,6 +361,7 @@ impl RootView {
 
     /// Opens the PropertyManager for the selected panel.
     pub fn open_settings(&mut self) {
+        self.close_context_menu();
         if let Some(index) = self.state.selected {
             if let Some(panel) = self.state.engine.panel(index) {
                 self.state.settings = Some(PanelSettingsState::from_panel(panel));
@@ -555,6 +567,15 @@ impl RootView {
                 *i -= 1;
             }
         }
+        // The hidden set is indexed like the panel list, so it shifts too.
+        let hidden = std::mem::take(&mut self.state.hidden);
+        self.state.hidden = hidden
+            .into_iter()
+            .filter(|i| *i != index)
+            .map(|i| if i > index { i - 1 } else { i })
+            .collect();
+        self.state.context_menu = None;
+        self.context_rect = Rect::ZERO;
         self.state.selected = self.state.multi_selected.last().copied();
         self.hover = self.hover.and_then(|hover| {
             if hover == index {
@@ -572,6 +593,7 @@ impl RootView {
     pub fn undo(&mut self) {
         if self.state.engine.undo() {
             self.refresh_conflicts();
+            self.prune_hidden();
         }
     }
 
@@ -579,7 +601,17 @@ impl RootView {
     pub fn redo(&mut self) {
         if self.state.engine.redo() {
             self.refresh_conflicts();
+            self.prune_hidden();
         }
+    }
+
+    /// Drops hidden indices the document no longer has. Undo and redo can move
+    /// panels around, so the temporary visibility set is re-anchored to the
+    /// current list instead of pointing past its end.
+    fn prune_hidden(&mut self) {
+        let count = self.state.engine.panels().len();
+        self.state.hidden.retain(|index| *index < count);
+        self.close_context_menu();
     }
 
     /// Saves the project to the file it was opened from or last saved to. A
@@ -679,6 +711,9 @@ impl RootView {
         self.state.open_dialog = false;
         self.state.open_menu = None;
         self.state.arming_add_panel = false;
+        self.state.hidden.clear();
+        self.state.context_menu = None;
+        self.context_rect = Rect::ZERO;
         self.interaction = Gesture::None;
         self.hover = None;
         self.view_anim = None;
@@ -760,12 +795,96 @@ impl RootView {
         self.state.show_feature_manager = !self.state.show_feature_manager;
     }
 
+    /// Temporarily hides a panel: it leaves the viewport but stays in the
+    /// document and in the design tree, where the eye column restores it.
+    /// Presentation state only — not persisted and not undoable.
+    pub fn hide_panel(&mut self, index: usize) {
+        let Some(panel) = self.state.engine.panel(index) else {
+            return;
+        };
+        let name = panel
+            .name
+            .clone()
+            .unwrap_or_else(|| panel.generated_name(index));
+        if !self.state.hidden.insert(index) {
+            return;
+        }
+        // A hidden panel cannot stay selected: its resize handles would float
+        // over empty scene space.
+        self.state
+            .multi_selected
+            .retain(|selected| *selected != index);
+        if self.state.selected == Some(index) {
+            self.state.selected = self.state.multi_selected.last().copied();
+        }
+        if self.hover == Some(index) {
+            self.hover = None;
+        }
+        self.state.status_message = Some(format!(
+            "{name} hidden — restore it from the dock's eye column or the viewport menu."
+        ));
+    }
+
+    /// Makes a hidden panel visible again. Does nothing for a visible panel.
+    pub fn show_panel(&mut self, index: usize) {
+        if self.state.hidden.remove(&index) {
+            let name = self
+                .state
+                .engine
+                .panel(index)
+                .map(|panel| {
+                    panel
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| panel.generated_name(index))
+                })
+                .unwrap_or_else(|| format!("Panel {}", index + 1));
+            self.state.status_message = Some(format!("{name} is visible again."));
+        }
+    }
+
+    /// Flips a panel's temporary visibility.
+    pub fn toggle_panel_hidden(&mut self, index: usize) {
+        if self.state.hidden.contains(&index) {
+            self.show_panel(index);
+        } else {
+            self.hide_panel(index);
+        }
+    }
+
+    /// Restores every temporarily hidden panel.
+    pub fn show_all_hidden(&mut self) {
+        if self.state.hidden.is_empty() {
+            return;
+        }
+        self.state.hidden.clear();
+        self.state.status_message = Some("All hidden panels are visible again.".into());
+    }
+
+    /// How many panels are temporarily hidden.
+    pub fn hidden_count(&self) -> usize {
+        self.state.hidden.len()
+    }
+
+    /// Opens a viewport context menu at `pos`.
+    pub fn open_context_menu(&mut self, pos: egui::Pos2, target: ContextTarget) {
+        self.state.open_menu = None;
+        self.state.context_menu = Some(crate::app::ContextMenu { pos, target });
+    }
+
+    /// Closes the viewport context menu, if one is open.
+    pub fn close_context_menu(&mut self) {
+        self.state.context_menu = None;
+        self.context_rect = Rect::ZERO;
+    }
+
     /// Toggles fullscreen mode: hides every docker. Escape restores it.
     pub fn toggle_fullscreen(&mut self) {
         self.state.fullscreen = !self.state.fullscreen;
         // The menu bar is hidden in fullscreen, so its dropdown cannot stay
         // open over the scene.
         self.state.open_menu = None;
+        self.close_context_menu();
     }
 
     /// Stops the viewport's gesture where it is. The pointer left the viewport
@@ -857,10 +976,14 @@ impl RootView {
 
     /// The side handles of the selected (primary) panel. Recomputed on every
     /// call — the camera is part of the input, so orbiting rebuilds them.
+    /// A hidden panel has no handles: it is not in the scene.
     pub fn resize_handles(&self) -> Vec<ResizeHandle> {
         let Some(index) = self.state.selected else {
             return Vec::new();
         };
+        if self.state.hidden.contains(&index) {
+            return Vec::new();
+        }
         let Some(panel) = self.state.engine.panel(index) else {
             return Vec::new();
         };
@@ -990,6 +1113,9 @@ impl RootView {
         self.state.selected = None;
         self.state.arming_add_panel = false;
         self.state.settings = None;
+        self.state.hidden.clear();
+        self.state.context_menu = None;
+        self.context_rect = Rect::ZERO;
         // The dockers hang over the scene, so the fit keeps the room clear of
         // them: the free area is the viewport minus the chrome insets.
         let screen = Rect::from_min_size(
@@ -1075,7 +1201,9 @@ impl RootView {
     /// Escape, in priority order: close the open dropdown or dialog, cancel a
     /// gesture or a camera transition, clear the selection, leave fullscreen.
     fn escape(&mut self) {
-        if self.state.open_menu.is_some() {
+        if self.state.context_menu.is_some() {
+            self.close_context_menu();
+        } else if self.state.open_menu.is_some() {
             self.state.open_menu = None;
         } else if self.state.settings.is_some() {
             self.cancel_settings();

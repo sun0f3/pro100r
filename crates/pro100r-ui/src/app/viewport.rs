@@ -10,7 +10,7 @@ use pro100r_core::document::{Axis, Panel};
 use pro100r_core::geometry::Vec3;
 use pro100r_core::scene::camera::Camera;
 use pro100r_core::scene::options::SceneOptions;
-use pro100r_core::scene::pick::{nearest_face, pick_panel_hit, pick_surface};
+use pro100r_core::scene::pick::{nearest_face, pick_panel_hit_visible, pick_surface};
 use pro100r_core::scene::render::RenderScene;
 use pro100r_core::theme;
 use pro100r_core::theme::Tokens;
@@ -18,6 +18,7 @@ use pro100r_engine::movement::move_on_plane;
 use pro100r_engine::EditKind;
 
 use crate::app::shell::RootView;
+use crate::app::ContextTarget;
 use crate::ui_kit::registry;
 
 /// How far the pointer may travel between press and release and still count
@@ -158,10 +159,14 @@ pub fn show(root: &mut RootView, ui: &mut Ui, input: ViewportInput<'_>) {
     options.hover = root.hover;
     options.shadows = root.state.show_shadows;
     options.contacts = root.state.contact_mode;
+    options.hidden = root.state.hidden.iter().copied().collect();
     let camera = root.state.camera;
     let handles = root.resize_handles();
 
-    let blocked_at = |pos: Pos2| modal_open || blocked.iter().any(|rect| rect.contains(pos));
+    let menu_rect = root.context_rect;
+    let blocked_at = |pos: Pos2| {
+        modal_open || blocked.iter().any(|rect| rect.contains(pos)) || menu_rect.contains(pos)
+    };
 
     let ctx = ui.ctx().clone();
     let (rect, _response) = ui.allocate_exact_size(scene_rect.size(), Sense::click_and_drag());
@@ -211,6 +216,19 @@ fn apply_input(
     let pos = pointer.interact_pos().or_else(|| pointer.hover_pos());
     let modifiers = ctx.input(|i| i.modifiers);
     root.state.shift_held = modifiers.shift;
+    let menu_rect = root.context_rect;
+
+    // A primary click outside an open context menu dismisses it before it can
+    // act on the scene; the click itself is swallowed, like any menu click.
+    if let Some(pos) = pos {
+        if root.state.context_menu.is_some()
+            && pointer.button_pressed(PointerButton::Primary)
+            && !menu_rect.contains(pos)
+        {
+            root.close_context_menu();
+            return;
+        }
+    }
 
     let local = |pos: Pos2| ((pos.x - rect.left()) as f64, (pos.y - rect.top()) as f64);
     let dist = |a: Pos2, b: Pos2| ((a.x - b.x) as f64).hypot((a.y - b.y) as f64);
@@ -250,19 +268,30 @@ fn apply_input(
                     }
                 }
             } else {
-                let picked = pick_panel_hit(
-                    root.state.engine.panels(),
-                    &root.state.camera,
-                    size,
-                    local(pos),
-                )
-                .map(|hit| hit.index);
+                let picked = pick_visible(root, local(pos), size);
                 let panel = picked.filter(|index| Some(*index) == root.state.selected);
                 root.interaction = Gesture::Press {
                     start: pos,
                     start_local: local(pos),
                     panel,
                 };
+            }
+        }
+        if inside && pointer.button_pressed(PointerButton::Secondary) {
+            root.cancel_view_animation();
+            match pick_visible(root, local(pos), size) {
+                Some(index) => {
+                    if root.state.selected != Some(index)
+                        && !root.state.multi_selected.contains(&index)
+                    {
+                        root.state.select_only(index);
+                    }
+                    root.hover = Some(index);
+                    root.open_context_menu(pos, ContextTarget::Panel(index));
+                }
+                None => {
+                    root.open_context_menu(pos, ContextTarget::Empty);
+                }
             }
         }
         if inside && pointer.button_pressed(PointerButton::Middle) {
@@ -354,9 +383,7 @@ fn finish_primary(
             // on different panels would otherwise open the PropertyManager
             // instead of selecting the second panel.
             let double = root.register_scene_click(pos);
-            let picked =
-                pick_panel_hit(root.state.engine.panels(), &root.state.camera, size, local)
-                    .map(|hit| hit.index);
+            let picked = pick_visible(root, local, size);
             if double {
                 if let Some(index) = picked {
                     root.state.select_only(index);
@@ -389,9 +416,7 @@ fn finish_primary(
             root.hover = picked;
         }
         Gesture::Drag { .. } | Gesture::Resize { .. } => {
-            root.hover =
-                pick_panel_hit(root.state.engine.panels(), &root.state.camera, size, local)
-                    .map(|hit| hit.index);
+            root.hover = pick_visible(root, local, size);
             root.refresh_conflicts();
         }
         _ => {}
@@ -400,7 +425,10 @@ fn finish_primary(
 
 /// The world point under the cursor: a panel or the room surface behind it.
 fn zoom_anchor(state: &crate::app::AppState, local: (f64, f64), size: (f64, f64)) -> Option<Vec3> {
-    if let Some(hit) = pick_panel_hit(state.engine.panels(), &state.camera, size, local) {
+    let hidden: Vec<usize> = state.hidden.iter().copied().collect();
+    if let Some(hit) =
+        pick_panel_hit_visible(state.engine.panels(), &state.camera, size, local, &hidden)
+    {
         return Some(hit.point);
     }
     let (origin, dir) = state.camera.unproject(local, size)?;
@@ -540,11 +568,24 @@ fn apply_handle_drag(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
 
 /// Re-picks the panel under the pointer for the hover highlight.
 fn update_hover(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
-    let hovered = pick_panel_hit(root.state.engine.panels(), &root.state.camera, size, local)
-        .map(|hit| hit.index);
+    let hovered = pick_visible(root, local, size);
     if hovered != root.hover {
         root.hover = hovered;
     }
+}
+
+/// The nearest VISIBLE panel under the pointer. Hidden panels are skipped, so
+/// they can be neither hovered nor selected from the scene.
+fn pick_visible(root: &RootView, local: (f64, f64), size: (f64, f64)) -> Option<usize> {
+    let hidden: Vec<usize> = root.state.hidden.iter().copied().collect();
+    pick_panel_hit_visible(
+        root.state.engine.panels(),
+        &root.state.camera,
+        size,
+        local,
+        &hidden,
+    )
+    .map(|hit| hit.index)
 }
 
 /// Paints the side resize handles as white squares with a black outline,

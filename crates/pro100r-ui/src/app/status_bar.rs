@@ -83,6 +83,9 @@ pub fn status_text(state: &AppState) -> String {
     if indices.len() > 1 {
         text.push_str(&format!(" | Selected: {}", indices.len()));
     }
+    if !state.hidden.is_empty() {
+        text.push_str(&format!(" | Hidden: {}", state.hidden.len()));
+    }
     let primary = state.selected.or_else(|| indices.last().copied());
     if let Some(panel) = primary.and_then(|index| state.engine.panel(index)) {
         text.push_str(" | ");

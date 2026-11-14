@@ -5,7 +5,8 @@
 //! themselves: a new look is a change here, not in every component.
 
 use egui::{
-    Align2, Button, CornerRadius, FontId, Response, RichText, Sense, Stroke, TextEdit, Ui, Vec2,
+    Align2, Button, CornerRadius, FontId, Response, RichText, Sense, Shape, Stroke, TextEdit, Ui,
+    Vec2,
 };
 use pro100r_core::theme::Tokens;
 
@@ -160,4 +161,91 @@ pub fn rule(ui: &mut Ui, height: f32) {
         rect.y_range(),
         Stroke::new(1.0_f32, rgb(t.border)),
     );
+}
+
+/// The eye toggle of the design tree's visibility column.
+///
+/// An open eye means the panel is visible; the same eye struck through means
+/// it is temporarily hidden. Clicking it flips the panel's visibility.
+pub fn eye_toggle(ui: &mut Ui, id: &str, hidden: bool) -> Response {
+    let t = Tokens::get();
+    let extent = t.control_h - t.space_1;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(extent), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(t.radius_sm as u8);
+        if response.hovered() {
+            ui.painter().rect_filled(rect, radius, rgb(t.raised));
+        }
+        let centre = rect.center();
+        let rx = rect.width() * 0.28;
+        let ry = rect.height() * 0.20;
+        let colour = if hidden {
+            ink_muted()
+        } else if response.hovered() {
+            accent()
+        } else {
+            ink()
+        };
+        let mut outline = Vec::with_capacity(26);
+        for step in 0..=12 {
+            let t = step as f32 / 12.0;
+            let x = -rx + 2.0 * rx * t;
+            let y = -ry * (1.0 - (2.0 * t - 1.0).powi(2));
+            outline.push(centre + egui::vec2(x, y));
+        }
+        for step in 1..=12 {
+            let t = step as f32 / 12.0;
+            let x = rx - 2.0 * rx * t;
+            let y = ry * (1.0 - (2.0 * t - 1.0).powi(2));
+            outline.push(centre + egui::vec2(x, y));
+        }
+        ui.painter()
+            .add(Shape::closed_line(outline, Stroke::new(1.2_f32, colour)));
+        ui.painter().circle_filled(centre, ry * 0.52, colour);
+        if hidden {
+            ui.painter().line_segment(
+                [
+                    centre + egui::vec2(-rx * 1.15, ry * 1.35),
+                    centre + egui::vec2(rx * 1.15, -ry * 1.35),
+                ],
+                Stroke::new(1.6_f32, ink_muted()),
+            );
+        }
+    }
+    registry::publish(id, rect);
+    response
+}
+
+/// A full-width row of the design tree. `active` paints the selection,
+/// `muted` dims a temporarily hidden panel's name.
+pub fn tree_row(ui: &mut Ui, id: &str, label: &str, active: bool, muted: bool) -> Response {
+    let t = Tokens::get();
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), t.control_h - t.space_1),
+        Sense::click(),
+    );
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(t.radius_sm as u8);
+        if active {
+            ui.painter().rect_filled(rect, radius, rgb(t.active));
+        } else if response.hovered() {
+            ui.painter().rect_filled(rect, radius, rgb(t.raised));
+        }
+        let colour = if muted {
+            ink_muted()
+        } else if active {
+            rgb(t.highlight)
+        } else {
+            ink()
+        };
+        ui.painter().text(
+            rect.left_center() + Vec2::new(t.space_1, 0.0),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(t.font_label),
+            colour,
+        );
+    }
+    registry::publish(id, rect);
+    response
 }
