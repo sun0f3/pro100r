@@ -93,6 +93,20 @@ until the Panel reaches its limit — the nearest valid boundary in Basic mode,
 otherwise the room wall. Every nudge that moves the Panel is one undoable
 Command. The decision is recorded in ADR-0007.
 
+## Hidden panel
+
+A Panel temporarily removed from the Viewport without leaving the document: it is
+not drawn, not pickable, and its contact patches are not shown. It stays in the
+FeatureManager, where the eye column restores it, and in the saved project (the
+hidden state itself is not saved). Hiding is presentation state: not persisted and
+not undoable. The decision is recorded in ADR-0011.
+
+## Eye column
+
+The visibility column of the FeatureManager design tree. Each Panel row carries an
+eye: open when the Panel is visible, struck through when it is hidden. Clicking the
+eye toggles visibility without selecting the Panel.
+
 ## X-ray
 
 A future scene mode that shows hidden panel faces and edges as well, instead of
