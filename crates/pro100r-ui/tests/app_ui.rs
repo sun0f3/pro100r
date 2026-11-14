@@ -918,3 +918,40 @@ fn a_disabled_restore_row_does_not_act() {
         "a disabled row must leave the menu open"
     );
 }
+
+/// Right-clicking one panel of a multi-selection acts on the whole selection,
+/// not just the primary panel.
+#[test]
+fn right_clicking_a_multi_selection_hides_every_selected_panel() {
+    let mut h = harness_with_panel();
+    h.app
+        .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1200.0, 0.0))
+        .expect("a second panel must be placed");
+    h.frame();
+
+    let first = h.app.state.engine.panel(0).unwrap().aabb().center();
+    h.click_at(screen_of(&h, first));
+    let second = h.app.state.engine.panel(1).unwrap().aabb().center();
+    h.click_at_with(screen_of(&h, second), Modifiers::SHIFT);
+    assert_eq!(h.app.state.selection_count(), 2, "both panels are selected");
+
+    // Right-click one of the selected panels: the menu covers the group.
+    h.right_click_at(screen_of(&h, second));
+    assert!(h.has("context-hide-panel"));
+    h.click("context-hide-panel");
+
+    assert_eq!(
+        h.app.hidden_count(),
+        2,
+        "the menu hides the whole selection, not just the right-clicked panel"
+    );
+    assert_eq!(
+        h.app.state.selection_count(),
+        0,
+        "the hidden group leaves the selection"
+    );
+    assert!(
+        h.app.status_text().contains("Hidden: 2"),
+        "the status bar reports both hidden panels"
+    );
+}

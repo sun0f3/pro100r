@@ -17,13 +17,13 @@ const WIDTH: f32 = 232.0;
 
 /// A row the user picked.
 enum Action {
-    Hide(usize),
+    Hide(Vec<usize>),
     ShowAll,
 }
 
 /// Paints the open context menu, if any, and applies the picked row.
 pub fn show(root: &mut RootView, ui: &mut Ui) {
-    let Some(menu) = root.state.context_menu else {
+    let Some(menu) = root.state.context_menu.clone() else {
         root.context_rect = Rect::ZERO;
         return;
     };
@@ -43,22 +43,24 @@ pub fn show(root: &mut RootView, ui: &mut Ui) {
     let mut action = None;
     frame::popup(ui, "context-menu", pos, WIDTH, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        match menu.target {
-            ContextTarget::Panel(index) => {
-                let name = panel_name(root, index);
-                widgets::muted(ui, &name);
+        match &menu.target {
+            ContextTarget::Panels(indices) => {
+                // One header for the whole group: a single panel by name, or
+                // how many panels the command will act on.
+                let header = if indices.len() == 1 {
+                    panel_name(root, indices[0])
+                } else {
+                    format!("{} panels selected", indices.len())
+                };
+                widgets::muted(ui, &header);
                 widgets::menu_separator(ui);
-                if widgets::menu_row(
-                    ui,
-                    "context-hide-panel",
-                    "Hide Temporarily",
-                    "",
-                    true,
-                    false,
-                )
-                .clicked()
-                {
-                    action = Some(Action::Hide(index));
+                let label = if indices.len() == 1 {
+                    "Hide Temporarily".to_string()
+                } else {
+                    format!("Hide {} Panels Temporarily", indices.len())
+                };
+                if widgets::menu_row(ui, "context-hide-panel", &label, "", true, false).clicked() {
+                    action = Some(Action::Hide(indices.clone()));
                 }
                 if hidden_count > 0
                     && widgets::menu_row(
@@ -97,7 +99,7 @@ pub fn show(root: &mut RootView, ui: &mut Ui) {
 
     if let Some(action) = action {
         match action {
-            Action::Hide(index) => root.hide_panel(index),
+            Action::Hide(indices) => root.hide_panels(&indices),
             Action::ShowAll => root.show_all_hidden(),
         }
         root.close_context_menu();

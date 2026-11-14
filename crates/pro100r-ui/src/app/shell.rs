@@ -799,30 +799,58 @@ impl RootView {
     /// document and in the design tree, where the eye column restores it.
     /// Presentation state only — not persisted and not undoable.
     pub fn hide_panel(&mut self, index: usize) {
-        let Some(panel) = self.state.engine.panel(index) else {
-            return;
-        };
-        let name = panel
-            .name
-            .clone()
-            .unwrap_or_else(|| panel.generated_name(index));
-        if !self.state.hidden.insert(index) {
+        self.hide_panels(&[index]);
+    }
+
+    /// Temporarily hides several panels as one gesture. The whole group leaves
+    /// the viewport and the selection; the document is untouched.
+    pub fn hide_panels(&mut self, indices: &[usize]) {
+        let count = self.state.engine.panels().len();
+        let mut hidden_now = Vec::new();
+        for &index in indices {
+            if index < count && self.state.hidden.insert(index) {
+                hidden_now.push(index);
+            }
+        }
+        if hidden_now.is_empty() {
             return;
         }
         // A hidden panel cannot stay selected: its resize handles would float
         // over empty scene space.
         self.state
             .multi_selected
-            .retain(|selected| *selected != index);
-        if self.state.selected == Some(index) {
+            .retain(|selected| !hidden_now.contains(selected));
+        if self
+            .state
+            .selected
+            .is_some_and(|selected| hidden_now.contains(&selected))
+        {
             self.state.selected = self.state.multi_selected.last().copied();
         }
-        if self.hover == Some(index) {
+        if self.hover.is_some_and(|hover| hidden_now.contains(&hover)) {
             self.hover = None;
         }
-        self.state.status_message = Some(format!(
-            "{name} hidden — restore it from the dock's eye column or the viewport menu."
-        ));
+        let message = if hidden_now.len() == 1 {
+            let index = hidden_now[0];
+            let name = self
+                .state
+                .engine
+                .panel(index)
+                .map(|panel| {
+                    panel
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| panel.generated_name(index))
+                })
+                .unwrap_or_else(|| format!("Panel {}", index + 1));
+            format!("{name} hidden — restore it from the dock's eye column or the viewport menu.")
+        } else {
+            format!(
+                "{} panels hidden — restore them from the dock's eye column or the viewport menu.",
+                hidden_now.len()
+            )
+        };
+        self.state.status_message = Some(message);
     }
 
     /// Makes a hidden panel visible again. Does nothing for a visible panel.

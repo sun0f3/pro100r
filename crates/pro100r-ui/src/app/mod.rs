@@ -47,16 +47,18 @@ pub struct SaveAsState {
 }
 
 /// What a viewport context menu acts on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContextTarget {
-    /// The menu belongs to one panel: it can be hidden temporarily.
-    Panel(usize),
+    /// The menu belongs to the panels that were selected when it opened. One
+    /// entry means a single panel; several mean the whole selection, so the
+    /// menu command acts on all of them at once.
+    Panels(Vec<usize>),
     /// The menu belongs to empty viewport space: hidden panels can be restored.
     Empty,
 }
 
 /// An open viewport context menu, at the pointer position it was opened.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ContextMenu {
     pub pos: Pos2,
     pub target: ContextTarget,

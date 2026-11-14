@@ -98,8 +98,9 @@ Command. The decision is recorded in ADR-0007.
 A Panel temporarily removed from the Viewport without leaving the document: it is
 not drawn, not pickable, and its contact patches are not shown. It stays in the
 FeatureManager, where the eye column restores it, and in the saved project (the
-hidden state itself is not saved). Hiding is presentation state: not persisted and
-not undoable. The decision is recorded in ADR-0011.
+hidden state itself is not saved). Right-clicking a Panel hides the whole
+selection it belongs to, not only the primary Panel. Hiding is presentation
+state: not persisted and not undoable. The decision is recorded in ADR-0011.
 
 ## Eye column
 

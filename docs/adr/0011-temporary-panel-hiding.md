@@ -8,11 +8,13 @@ dimensions and position, stays in the FeatureManager design tree, and never
 enters the saved project or the undo history.
 
 The user hides a selected Panel from its viewport context menu (right-click →
-**Hide Temporarily**). The FeatureManager gained a visibility column: every row
-carries an **eye** that toggles the Panel, and a hidden Panel shows the same eye
-struck through with its name dimmed. Right-clicking empty viewport space opens
-the viewport menu, where **Show All Hidden Panels** restores every hidden Panel
-at once. The status bar reports `Hidden: N` while anything is hidden.
+**Hide Temporarily**). With several Panels selected the row reads **Hide N Panels
+Temporarily** and acts on the whole selection at once, not just the primary
+Panel. The FeatureManager gained a visibility column: every row carries an
+**eye** that toggles the Panel, and a hidden Panel shows the same eye struck
+through with its name dimmed. Right-clicking empty viewport space opens the
+viewport menu, where **Show All Hidden Panels** restores every hidden Panel at
+once. The status bar reports `Hidden: N` while anything is hidden.
 
 ## Decision
 
@@ -26,10 +28,10 @@ consult it, so what is drawn and what is clickable cannot drift apart.
 - **Picking.** `pick_panel_hit_visible` skips hidden Panels, so a click travels
   through the empty space to the visible Panel behind it, or to nothing. Hover,
   drag and the zoom anchor use the same filtered pick.
-- **Selection.** Hiding removes the Panel from the selection; the primary
-  selection falls back to the remaining selected Panel. A resize handle floating
-  over empty scene space would be a lie. The tree can still select a hidden
-  Panel, but it exposes no handles.
+- **Selection.** Hiding removes the hidden Panels from the selection; the
+  primary selection falls back to the remaining selected Panel. A resize handle
+  floating over empty scene space would be a lie. The tree can still select a
+  hidden Panel, but it exposes no handles.
 - **Lifetime.** The set is index-based like the document. Deleting a Panel
   removes its index and shifts the larger ones down; undo/redo prunes indices
   past the end; opening or creating a project clears the set. It is never

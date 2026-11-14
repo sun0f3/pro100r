@@ -281,13 +281,16 @@ fn apply_input(
             root.cancel_view_animation();
             match pick_visible(root, local(pos), size) {
                 Some(index) => {
-                    if root.state.selected != Some(index)
-                        && !root.state.multi_selected.contains(&index)
-                    {
+                    // Right-clicking a panel inside the selection keeps the
+                    // selection and acts on all of it; right-clicking another
+                    // panel selects just that one first.
+                    let mut indices = root.state.selected_indices();
+                    if !indices.contains(&index) {
                         root.state.select_only(index);
+                        indices = vec![index];
                     }
                     root.hover = Some(index);
-                    root.open_context_menu(pos, ContextTarget::Panel(index));
+                    root.open_context_menu(pos, ContextTarget::Panels(indices));
                 }
                 None => {
                     root.open_context_menu(pos, ContextTarget::Empty);
