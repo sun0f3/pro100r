@@ -1,14 +1,16 @@
 //! The status bar along the window's bottom edge: view, collision mode,
 //! conflict count, the selection's coordinates and the last status message.
 
-use egui::Ui;
+use egui::{Color32, Sense, Stroke, Ui, Vec2};
 use pro100r_core::document::{CollisionMode, Panel, View};
+use pro100r_core::scene::camera::Camera;
 use pro100r_core::scene::contact::contact_patches;
-use pro100r_core::scene::ContactMode;
+use pro100r_core::scene::{ContactMode, GRID_STEP_MM};
+use pro100r_core::theme::Tokens;
 
 use crate::app::shell::{Chrome, RootView};
 use crate::app::AppState;
-use crate::ui_kit::{frame, warning, widgets, Surface};
+use crate::ui_kit::{accent, frame, rgb, Surface};
 
 /// The status bar's label for a view.
 pub fn view_label(view: View) -> &'static str {
@@ -96,13 +98,129 @@ pub fn status_text(state: &AppState) -> String {
 
 /// Paints the status bar.
 pub fn show(root: &mut RootView, ui: &mut Ui, chrome: &Chrome) {
+    let tokens = Tokens::get();
     frame::area(ui, "status-bar", chrome.status, Surface::Chrome, |ui| {
         ui.horizontal_centered(|ui| {
-            widgets::muted(ui, &status_text(&root.state));
-            if let Some(message) = &root.state.status_message {
-                ui.add_space(16.0);
-                ui.label(egui::RichText::new(message).color(warning()));
+            ui.add_space(tokens.space_2);
+            ui.spacing_mut().item_spacing.x = tokens.space_1;
+            let state = &root.state;
+            let selection = state.selected_indices();
+            let contacts = contact_patches(state.engine.project())
+                .iter()
+                .filter(|patch| state.contact_mode.shows(patch, &selection))
+                .count();
+            let conflicts = state.conflicts.conflicting.len();
+
+            let mut parts: Vec<(String, Color32)> = vec![
+                (view_label(state.engine.view()).to_string(), rgb(tokens.ink)),
+                (
+                    mode_label(state.engine.collision_mode()).to_string(),
+                    rgb(tokens.ink_muted),
+                ),
+                (
+                    format!("Conflicts: {conflicts}"),
+                    if conflicts == 0 {
+                        rgb(tokens.success)
+                    } else {
+                        rgb(tokens.danger)
+                    },
+                ),
+                (
+                    format!(
+                        "Contacts: {contacts} ({})",
+                        contact_mode_label(state.contact_mode)
+                    ),
+                    rgb(tokens.ink_muted),
+                ),
+            ];
+            if selection.len() > 1 {
+                parts.push((
+                    format!("Selected: {}", selection.len()),
+                    rgb(tokens.ink_dim),
+                ));
             }
+            if !state.hidden.is_empty() {
+                parts.push((
+                    format!("Hidden: {}", state.hidden.len()),
+                    rgb(tokens.warning),
+                ));
+            }
+            let primary = state.selected.or_else(|| selection.last().copied());
+            if let Some(panel) = primary.and_then(|index| state.engine.panel(index)) {
+                parts.push((panel_status_text(panel), rgb(tokens.ink)));
+            }
+
+            for (index, (text, colour)) in parts.iter().enumerate() {
+                if index > 0 {
+                    separator(ui, &tokens);
+                } else {
+                    dot(ui, accent());
+                }
+                ui.label(
+                    egui::RichText::new(text)
+                        .size(tokens.font_small)
+                        .color(*colour),
+                );
+            }
+            if let Some(message) = &state.status_message {
+                separator(ui, &tokens);
+                ui.label(
+                    egui::RichText::new(message)
+                        .size(tokens.font_small)
+                        .color(rgb(tokens.warning)),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(tokens.space_2);
+                let room = &state.engine.project().room;
+                let fit = Camera::for_view_in(
+                    state.engine.view(),
+                    room,
+                    chrome.viewport_size(),
+                    chrome.insets(),
+                )
+                .distance;
+                let zoom = (fit / state.camera.distance * 100.0).clamp(1.0, 999.0);
+                metric(ui, &tokens, &format!("Zoom {zoom:.0}%"));
+                separator(ui, &tokens);
+                metric(ui, &tokens, "Units mm");
+                separator(ui, &tokens);
+                metric(ui, &tokens, &format!("Grid {GRID_STEP_MM:.0} mm"));
+            });
         });
     });
+    ui.painter().hline(
+        chrome.status.x_range(),
+        chrome.status.top() + 0.5,
+        egui::Stroke::new(1.0_f32, rgb(tokens.border)),
+    );
+}
+
+/// A compact mono metric on the status bar's right side.
+fn metric(ui: &mut Ui, tokens: &Tokens, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .monospace()
+            .size(tokens.font_micro)
+            .color(rgb(tokens.ink_muted)),
+    );
+}
+
+/// A 1 px separator with 8 px breathing room on each side.
+fn separator(ui: &mut Ui, tokens: &Tokens) {
+    ui.add_space(tokens.space_2);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 12.0), Sense::hover());
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range(),
+        Stroke::new(1.0_f32, rgb(tokens.border)),
+    );
+    ui.add_space(tokens.space_2);
+}
+
+/// The accent dot before the view label.
+fn dot(ui: &mut Ui, colour: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 2.5, colour);
+    ui.add_space(2.0);
 }

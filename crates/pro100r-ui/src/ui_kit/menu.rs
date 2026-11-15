@@ -5,9 +5,10 @@
 //! renderer knows nothing about the application and returns the id that was
 //! clicked. The shell dispatches it.
 
-use egui::{Pos2, Rect, Ui};
+use egui::{CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use pro100r_core::theme::Tokens;
 
-use super::{frame, registry, widgets};
+use super::{frame, registry, rgb, widgets};
 
 /// One command row of a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +96,48 @@ pub struct Outcome {
 /// The width of a drop-down card.
 const DROPDOWN_WIDTH: f32 = 240.0;
 
+/// The wordmark and its panel mark at the start of the app bar.
+fn brand(ui: &mut Ui, t: &Tokens) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (logo, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+        ui.painter()
+            .rect_filled(logo, CornerRadius::same(4), rgb(t.accent_deep));
+        let face = logo.shrink(5.0);
+        let white = rgb(t.on_accent);
+        ui.painter().rect_stroke(
+            face,
+            CornerRadius::ZERO,
+            Stroke::new(1.4_f32, white),
+            StrokeKind::Inside,
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(face.left(), face.center().y),
+                egui::pos2(face.right(), face.center().y),
+            ],
+            Stroke::new(1.4_f32, white),
+        );
+        ui.add_space(6.0);
+        ui.label(RichText::new("pro100").size(t.font_title).color(rgb(t.ink)));
+        ui.label(
+            RichText::new("r")
+                .size(t.font_title)
+                .color(rgb(t.highlight)),
+        );
+    });
+}
+
+/// A hairline between the brand and the menus.
+fn divider(ui: &mut Ui, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), Sense::hover());
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range(),
+        Stroke::new(1.0_f32, rgb(t.border)),
+    );
+}
+
 /// Draws the menu bar in `rect` and, when `open` is set, that menu's dropdown.
 ///
 /// Returns the picked command id (if any) and the index of the menu that
@@ -102,22 +145,34 @@ const DROPDOWN_WIDTH: f32 = 240.0;
 pub fn bar(ui: &mut Ui, rect: Rect, menus: &[Menu], open: Option<usize>, title: &str) -> Outcome {
     let mut clicked = None;
     let mut next_open = open;
+    let tokens = Tokens::get();
     frame::area(ui, "app-bar", rect, super::Surface::ApplicationBar, |ui| {
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = pro100r_core::theme::Tokens::get().space_1;
+            ui.add_space(tokens.space_2);
+            brand(ui, &tokens);
+            ui.add_space(tokens.space_2);
+            divider(ui, &tokens);
+            ui.add_space(tokens.space_2);
+            ui.spacing_mut().item_spacing.x = tokens.space_1;
             for (index, menu) in menus.iter().enumerate() {
                 let id = format!("menubar-{}", menu.label);
                 let active = next_open == Some(index);
-                let response = widgets::button(ui, &id, menu.label, true, active);
+                let response = widgets::bar_button(ui, &id, menu.label, true, active);
                 if response.clicked() {
                     next_open = if active { None } else { Some(index) };
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(tokens.space_2);
                 widgets::muted(ui, title);
             });
         });
     });
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0_f32, rgb(tokens.border)),
+    );
     if let Some(index) = next_open {
         if let Some(menu) = menus.get(index) {
             if let Some(anchor) = registry::rect_of(&format!("menubar-{}", menu.label)) {

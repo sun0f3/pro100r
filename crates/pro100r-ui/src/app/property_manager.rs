@@ -14,7 +14,7 @@ use pro100r_core::document::{Material, Panel};
 use pro100r_core::theme::{Tokens, MATERIAL_SWATCHES};
 
 use crate::app::shell::RootView;
-use crate::ui_kit::{frame, registry, widgets};
+use crate::ui_kit::{frame, registry, rgb, widgets};
 
 /// A field the PropertyManager edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,21 +108,48 @@ pub fn show(root: &mut RootView, ctx: &Context) {
     let mut settings = root.state.settings.take().expect("checked above");
     let mut decision = None;
 
-    let (_, dismissed) = frame::dialog(ctx, "property-manager", 460.0, |ui| {
+    let (_, dismissed) = frame::dialog(ctx, "property-manager", 520.0, |ui| {
+        let material = if settings.panel.material == Material::Mdf {
+            "MDF"
+        } else {
+            "Chipboard"
+        };
         widgets::heading(ui, "Panel Settings");
-        ui.add_space(tokens.space_2);
-        dimension_row(ui, &mut settings, SettingsField::Length, "Length");
-        dimension_row(ui, &mut settings, SettingsField::Width, "Width");
-        dimension_row(ui, &mut settings, SettingsField::Thickness, "Thickness");
-        name_row(ui, &mut settings);
-        material_row(ui, &mut settings);
+        widgets::muted(
+            ui,
+            &format!(
+                "{material} · {:.1} mm · {:.0} × {:.0} mm",
+                settings.panel.thickness, settings.panel.length, settings.panel.width
+            ),
+        );
+        ui.add_space(tokens.space_3);
+
+        widgets::section_label(ui, "Dimensions & Geometry");
         ui.add_space(tokens.space_1);
-        swatch_row(ui, &mut settings);
-        decor_row(ui, &mut settings);
-        ui.add_space(tokens.space_2);
+        frame::card(ui, "settings-dimensions", |ui| {
+            dimension_row(ui, &mut settings, SettingsField::Length, "Length");
+            dimension_row(ui, &mut settings, SettingsField::Width, "Width");
+            dimension_row(ui, &mut settings, SettingsField::Thickness, "Thickness");
+            name_row(ui, &mut settings);
+        });
+
+        ui.add_space(tokens.space_3);
+        widgets::section_label(ui, "Material & Core");
+        ui.add_space(tokens.space_1);
+        frame::card(ui, "settings-material", |ui| {
+            material_row(ui, &mut settings);
+            ui.add_space(tokens.space_1);
+            swatch_row(ui, &mut settings);
+            ui.add_space(tokens.space_1);
+            decor_row(ui, &mut settings);
+        });
+
+        ui.add_space(tokens.space_3);
+        widgets::hairline(ui);
+        ui.add_space(tokens.space_1);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::button(ui, "settings-ok", "OK", true, false).clicked() {
+                if widgets::primary_button(ui, "settings-ok", "OK", true).clicked() {
                     decision = Some(true);
                 }
                 if widgets::button(ui, "settings-cancel", "Cancel", true, false).clicked() {
@@ -145,6 +172,19 @@ pub fn show(root: &mut RootView, ctx: &Context) {
     }
 }
 
+/// A muted field label at the left of a form row.
+fn field_label(ui: &mut Ui, label: &str) {
+    let t = Tokens::get();
+    ui.add_sized(
+        [96.0, t.control_h],
+        egui::Label::new(
+            egui::RichText::new(label)
+                .size(t.font_label)
+                .color(rgb(t.ink_muted)),
+        ),
+    );
+}
+
 /// One dimension row: label, editable value, and a lock toggle.
 fn dimension_row(
     ui: &mut Ui,
@@ -154,7 +194,7 @@ fn dimension_row(
 ) {
     let editable = settings.editable(field);
     ui.horizontal(|ui| {
-        ui.add_sized([96.0, 22.0], egui::Label::new(label));
+        field_label(ui, label);
         let id = format!("value-{label}");
         let buffer = match field {
             SettingsField::Length => &mut settings.length,
@@ -162,10 +202,9 @@ fn dimension_row(
             SettingsField::Thickness => &mut settings.thickness,
             SettingsField::Name => &mut settings.name,
         };
-        widgets::text_field(ui, &id, buffer, editable, 110.0);
+        widgets::text_field_mono(ui, &id, buffer, editable, 130.0);
         let lock_id = format!("lock-{label}");
-        let glyph = if editable { "🔓" } else { "🔒" };
-        if widgets::button(ui, &lock_id, glyph, true, !editable).clicked() {
+        if widgets::lock_toggle(ui, &lock_id, !editable).clicked() {
             match field {
                 SettingsField::Length => settings.panel.locks.length = !settings.panel.locks.length,
                 SettingsField::Width => settings.panel.locks.width = !settings.panel.locks.width,
@@ -181,16 +220,16 @@ fn dimension_row(
 /// The optional name row.
 fn name_row(ui: &mut Ui, settings: &mut PanelSettingsState) {
     ui.horizontal(|ui| {
-        ui.add_sized([96.0, 22.0], egui::Label::new("Name"));
+        field_label(ui, "Name");
         let id = "value-Name";
-        widgets::text_field(ui, id, &mut settings.name, true, 240.0);
+        widgets::text_field(ui, id, &mut settings.name, true, 300.0);
     });
 }
 
 /// The material selector: chipboard or MDF.
 fn material_row(ui: &mut Ui, settings: &mut PanelSettingsState) {
     ui.horizontal(|ui| {
-        ui.add_sized([96.0, 22.0], egui::Label::new("Material"));
+        field_label(ui, "Material");
         let current = settings.panel.material;
         if widgets::button(
             ui,
@@ -214,7 +253,7 @@ fn material_row(ui: &mut Ui, settings: &mut PanelSettingsState) {
 fn decor_row(ui: &mut Ui, settings: &mut PanelSettingsState) {
     let t = Tokens::get();
     ui.horizontal(|ui| {
-        ui.add_sized([96.0, 22.0], egui::Label::new("Decor"));
+        field_label(ui, "Decor");
         if widgets::button(ui, "decor-flat", "Flat", true, settings.panel.decor == FLAT).clicked() {
             settings.panel.decor = FLAT;
         }
@@ -259,7 +298,7 @@ fn decor_row(ui: &mut Ui, settings: &mut PanelSettingsState) {
 /// The colour swatches for the panel's material colour.
 fn swatch_row(ui: &mut Ui, settings: &mut PanelSettingsState) {
     ui.horizontal(|ui| {
-        ui.add_sized([96.0, 22.0], egui::Label::new("Colour"));
+        field_label(ui, "Colour");
         for colour in MATERIAL_SWATCHES {
             let rgb = [
                 ((colour >> 16) & 0xff) as u8,

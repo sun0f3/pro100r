@@ -1,5 +1,6 @@
 //! The native desktop application: an eframe window around the egui front end.
 
+use pro100r_core::io::appearance;
 use pro100r_ui::app::StartupView;
 
 fn main() -> eframe::Result {
@@ -24,8 +25,9 @@ struct App {
 
 impl App {
     fn new() -> Self {
+        let theme = appearance::load().theme;
         Self {
-            startup: StartupView::new(),
+            startup: StartupView::with_theme(theme),
         }
     }
 }

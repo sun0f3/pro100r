@@ -50,9 +50,8 @@ impl Surface {
     pub fn fill(self) -> Color32 {
         let t = Tokens::get();
         match self {
-            Surface::ApplicationBar | Surface::Ribbon | Surface::Panel | Surface::Floating => {
-                rgb(t.panel)
-            }
+            Surface::ApplicationBar | Surface::Ribbon | Surface::Panel => rgb(t.panel),
+            Surface::Floating => rgb(t.surface),
             Surface::Chrome => rgb(t.chrome),
             Surface::Dialog | Surface::Popup => rgb(t.surface),
             Surface::Toast => rgb(t.raised),
@@ -62,7 +61,9 @@ impl Surface {
     /// The border colour, when the surface has one.
     pub fn border(self) -> Option<Color32> {
         match self {
-            Surface::Floating | Surface::Dialog | Surface::Popup => Some(rgb(Tokens::get().border)),
+            Surface::Panel | Surface::Floating | Surface::Dialog | Surface::Popup => {
+                Some(rgb(Tokens::get().border))
+            }
             _ => None,
         }
     }

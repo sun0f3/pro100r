@@ -5,9 +5,9 @@
 //! surface's chrome and hands the component a padded content area.
 
 use egui::{Context, CornerRadius, Frame, Id, Margin, Order, Pos2, Rect, Stroke, StrokeKind, Ui};
-use pro100r_core::theme::Tokens;
+use pro100r_core::theme::{Theme, Tokens};
 
-use super::{registry, rgba, Surface};
+use super::{registry, rgb, rgba, Surface};
 
 /// The frame a surface draws its content in: fill, border, radius and inner
 /// padding, all from the theme.
@@ -19,7 +19,59 @@ pub fn surface_frame(surface: Surface) -> Frame {
     if let Some(border) = surface.border() {
         frame = frame.stroke(Stroke::new(1.0_f32, border));
     }
+    if matches!(
+        surface,
+        Surface::Floating | Surface::Dialog | Surface::Popup
+    ) {
+        let alpha = if Theme::current() == Theme::Dark {
+            90
+        } else {
+            40
+        };
+        frame = frame.shadow(egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(alpha),
+        });
+    }
     frame
+}
+
+/// A card on a dialog surface: panel fill, a hairline border, medium radius
+/// and 8 px padding. Cards span the available width; components use this
+/// instead of painting their own grouping chrome.
+pub fn card<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let fill = rgb(Tokens::get().panel);
+    card_with_fill(ui, id, fill, add)
+}
+
+/// A card on a Docker rail: surface fill, a hairline border, medium radius and
+/// 8 px padding. It stands out against the rail's panel fill.
+pub fn rail_card<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let fill = rgb(Tokens::get().surface);
+    card_with_fill(ui, id, fill, add)
+}
+
+fn card_with_fill<R>(
+    ui: &mut Ui,
+    id: &str,
+    fill: egui::Color32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let t = Tokens::get();
+    let width = (ui.available_width() - 2.0 * t.space_2).max(0.0);
+    let frame = Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, rgb(t.border)))
+        .corner_radius(CornerRadius::same(t.radius_md as u8))
+        .inner_margin(Margin::same(t.space_2 as i8));
+    let response = frame.show(ui, |ui| {
+        ui.set_width(width);
+        add(ui)
+    });
+    registry::publish(id, response.response.rect);
+    response.inner
 }
 
 /// Draws a docker at `rect` and runs its content in the padded inner

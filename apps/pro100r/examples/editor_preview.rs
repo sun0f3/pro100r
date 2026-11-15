@@ -21,6 +21,11 @@ use pro100r_ui::app::shell::RootView;
 
 /// The sample project: a kitchen-sized room with a few panels on the floor.
 fn sample() -> RootView {
+    // A preview is a developer aid: `PRO100R_THEME=light` renders the other
+    // palette without touching the user's settings file.
+    if std::env::var("PRO100R_THEME").as_deref() == Ok("light") {
+        pro100r_core::theme::Theme::install(pro100r_core::theme::Theme::Light);
+    }
     let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
     let mut root = RootView::new(Engine::new(Project::new("Кухня", room)));
     for at in [

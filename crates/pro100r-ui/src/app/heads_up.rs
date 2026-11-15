@@ -29,7 +29,7 @@ pub fn show(root: &mut RootView, ui: &mut Ui, chrome: &Chrome) {
             for command in VIEW_COMMANDS {
                 let id = format!("hud-{}", command.id());
                 let active = commands::checked(*command, &root.state);
-                let response = widgets::button(ui, &id, command.label(), true, active);
+                let response = widgets::segment(ui, &id, command.label(), active);
                 if response.clicked() {
                     clicked = Some(*command);
                 }

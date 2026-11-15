@@ -585,7 +585,7 @@ impl Renderer {
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
             light: [0.3, -0.3, 1.0, 0.0],
             selection: scene.selection,
-            selection_fill: selection_fill(scene.selection),
+            selection_fill: selection_fill(scene.selection, room_color(scene)),
             viewport: [logical[0], logical[1], 0.0, 0.0],
             tile: [decor::TILE_MM[0], decor::TILE_MM[1], 0.0, 0.0],
         };
@@ -1007,8 +1007,7 @@ fn linear_to_srgb(value: f32) -> f32 {
 /// egui's `Color32::from_rgba_unmultiplied` premultiplies in linear space and
 /// stores gamma bytes. Reproduce the final tone of a selection fill over the
 /// room.
-fn selection_fill(selection: [f32; 4]) -> [f32; 4] {
-    let room = pro100r_core::theme::scene::ROOM;
+fn selection_fill(selection: [f32; 4], room: [f32; 4]) -> [f32; 4] {
     let alpha = selection[3].clamp(0.0, 1.0);
     let mut out = [1.0_f32; 4];
     for (slot, (&value, &base)) in out
@@ -1020,6 +1019,21 @@ fn selection_fill(selection: [f32; 4]) -> [f32; 4] {
         *slot = (premultiplied + base * (1.0 - alpha)).clamp(0.0, 1.0);
     }
     out
+}
+
+/// The room colour the selection is blended over, taken from the scene's own
+/// first room quad (the palette is chosen when the scene is built).
+fn room_color(scene: &RenderScene) -> [f32; 4] {
+    let quad = scene
+        .room
+        .first()
+        .map_or([0xed, 0xed, 0xe6, 0xff], |quad| quad.color);
+    [
+        f32::from(quad[0]) / 255.0,
+        f32::from(quad[1]) / 255.0,
+        f32::from(quad[2]) / 255.0,
+        1.0,
+    ]
 }
 
 fn reversed(vp: [[f32; 4]; 4]) -> [[f32; 4]; 4] {

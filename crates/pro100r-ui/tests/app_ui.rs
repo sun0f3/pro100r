@@ -17,6 +17,7 @@ use pro100r_core::scene::render::RenderScene;
 use pro100r_core::theme::Tokens;
 use pro100r_engine::Engine;
 use pro100r_ui::app::shell::RootView;
+use pro100r_ui::app::viewport::Gesture;
 use pro100r_ui::app::ToolbarTab;
 use support::{EditorHarness, SCREEN};
 
@@ -115,9 +116,9 @@ fn the_scene_projects_inside_a_measured_viewport() {
     );
 }
 
-/// The space around the Room is white, like the Room's own surfaces.
+/// The space around the Room is painted with the active theme's space colour.
 #[test]
-fn the_space_around_the_room_is_white() {
+fn the_space_around_the_room_follows_the_theme() {
     let h = harness();
     let space = pro100r_ui::ui_kit::rgb(Tokens::get().space);
     let painted = h.painted_rects();
@@ -126,6 +127,53 @@ fn the_space_around_the_room_is_white() {
             .iter()
             .any(|(rect, colour)| rect.size() == SCREEN && *colour == space),
         "the scene must paint the space colour over the whole window"
+    );
+}
+
+/// The View menu exposes both themes as radio rows; switching is a command,
+/// not a hidden setting.
+#[test]
+fn the_view_menu_offers_both_themes() {
+    let mut h = harness();
+    h.click("menubar-View");
+    assert!(
+        h.has("menu-view.theme.dark"),
+        "the dark theme row must exist"
+    );
+    assert!(
+        h.has("menu-view.theme.light"),
+        "the light theme row must exist"
+    );
+}
+
+/// The Inspector rail is persistent and its View row toggles it.
+#[test]
+fn the_inspector_rail_toggles_from_the_view_menu() {
+    let mut h = harness_with_panel();
+    assert!(h.has("inspector"), "the rail is docked by default");
+
+    h.click("menubar-View");
+    h.click("menu-view.inspector");
+    h.frames(2);
+    assert!(!h.has("inspector"), "the View row hides the rail");
+
+    h.click("menubar-View");
+    h.click("menu-view.inspector");
+    h.frames(2);
+    assert!(h.has("inspector"), "the View row restores the rail");
+}
+
+/// The Inspector's Edit button opens the PropertyManager for the selection.
+#[test]
+fn the_inspector_opens_the_property_manager() {
+    let mut h = harness_with_panel();
+    h.app.state.select_only(0);
+    h.frames(2);
+    assert!(h.has("inspector-edit"), "the rail offers editing");
+    h.click("inspector-edit");
+    assert!(
+        h.app.state.settings.is_some(),
+        "Edit Panel opens the PropertyManager"
     );
 }
 
@@ -170,6 +218,7 @@ fn every_component_of_the_workbench_is_painted() {
         "command-manager",
         "feature-manager",
         "heads-up",
+        "inspector",
         "status-bar",
         "viewport",
     ] {
@@ -247,7 +296,7 @@ fn a_pan_released_over_a_docker_stops() {
     h.release_at(over_ribbon, PointerButton::Middle, Modifiers::NONE);
     assert_eq!(
         h.app.interaction,
-        pro100r_ui::app::viewport::Gesture::None,
+        Gesture::None,
         "the gesture must end when the pointer is released over a docker"
     );
 }
@@ -354,7 +403,10 @@ fn a_click_on_a_panel_selects_it_and_empty_space_clears_it() {
 
     // The bottom-left corner of the scene is behind the FeatureManager, so use
     // empty space on the right of the scene instead.
-    h.click_at(Pos2::new(SCREEN.x - 40.0, SCREEN.y - 60.0));
+    h.click_at(Pos2::new(
+        SCREEN.x - Tokens::get().inspector_w - 20.0,
+        SCREEN.y - 60.0,
+    ));
     assert_eq!(
         h.app.state.selected, None,
         "empty space clears the selection"
@@ -484,7 +536,10 @@ fn the_property_manager_owns_pointer_input() {
     assert_eq!(h.app.state.selected, Some(0));
     // A click on the scene behind the dialog (bottom right of the window,
     // outside the card) must not select or clear anything.
-    h.click_at(Pos2::new(SCREEN.x - 40.0, SCREEN.y - 60.0));
+    h.click_at(Pos2::new(
+        SCREEN.x - Tokens::get().inspector_w - 20.0,
+        SCREEN.y - 60.0,
+    ));
     assert_eq!(
         h.app.state.selected,
         Some(0),
@@ -508,6 +563,203 @@ fn dragging_a_panel_moves_it() {
     assert!(h.app.state.engine.can_undo(), "the move must be undoable");
 }
 
+/// The first right-click of a drag forks the panel: the source goes back to
+/// where the drag started and a copy keeps the drag under the cursor. The fork
+/// phase lives inside the drag, so later clicks stamp instead.
+#[test]
+fn first_right_click_forks_the_panel_back_to_its_start() {
+    let mut h = harness_with_panel();
+    let start = h.app.state.engine.panel(0).unwrap().position;
+    let from = screen_of(&h, h.app.state.engine.panel(0).unwrap().aabb().center());
+    h.click_at(from);
+    let to = from + Vec2::new(90.0, 0.0);
+    h.press_move(from, to, PointerButton::Primary);
+    let dragged = h.app.state.engine.panel(0).unwrap().position;
+    assert_ne!(dragged, start, "the drag must move the panel first");
+
+    h.press_at(to, PointerButton::Secondary, Modifiers::NONE);
+    assert!(
+        h.app.state.context_menu.is_none(),
+        "the clone gesture must not open the context menu"
+    );
+    assert_eq!(
+        h.app.state.engine.panels().len(),
+        2,
+        "the fork leaves one copy"
+    );
+    assert_eq!(
+        h.app.state.engine.panel(0).unwrap().position,
+        start,
+        "the source returns to where the drag started"
+    );
+    assert_eq!(
+        h.app.state.engine.panel(1).unwrap().position,
+        dragged,
+        "the copy stays under the cursor"
+    );
+    assert_eq!(
+        h.app.state.selected,
+        Some(1),
+        "the copy is what the user drags now"
+    );
+    assert_eq!(
+        h.app.interaction,
+        Gesture::Drag {
+            index: 1,
+            anchor_panel: h.app.state.engine.panel(1).unwrap().clone(),
+            anchor_hit: match &h.app.interaction {
+                Gesture::Drag { anchor_hit, .. } => *anchor_hit,
+                _ => unreachable!(),
+            },
+            anchors: vec![(1, h.app.state.engine.panel(1).unwrap().clone())],
+            panels_before: 1,
+            source: pro100r_ui::app::viewport::DragSource::Copy,
+        },
+        "the drag continues on the copy"
+    );
+    h.release_at(to, PointerButton::Secondary, Modifiers::NONE);
+
+    // The source stays behind; the copy keeps following the pointer.
+    let further = to + Vec2::new(40.0, 0.0);
+    h.run(vec![egui::Event::PointerMoved(further)]);
+    assert_eq!(
+        h.app.state.engine.panel(0).unwrap().position,
+        start,
+        "the source must stay at the drag start"
+    );
+    assert_ne!(
+        h.app.state.engine.panel(1).unwrap().position,
+        dragged,
+        "the copy must keep moving"
+    );
+    h.release_at(further, PointerButton::Primary, Modifiers::NONE);
+}
+
+/// After the fork, every further right-click stamps a copy where the panel in
+/// hand is: one drag can leave many panels.
+#[test]
+fn later_right_clicks_stamp_copies_under_the_cursor() {
+    let mut h = harness_with_panel();
+    let start = h.app.state.engine.panel(0).unwrap().position;
+    let from = screen_of(&h, h.app.state.engine.panel(0).unwrap().aabb().center());
+    h.click_at(from);
+    let to = from + Vec2::new(90.0, 0.0);
+    h.press_move(from, to, PointerButton::Primary);
+    h.press_at(to, PointerButton::Secondary, Modifiers::NONE);
+    h.release_at(to, PointerButton::Secondary, Modifiers::NONE);
+    assert_eq!(h.app.state.engine.panels().len(), 2, "the fork");
+
+    // Stamp one copy at the new position...
+    let to2 = to + Vec2::new(50.0, 0.0);
+    h.run(vec![egui::Event::PointerMoved(to2)]);
+    let in_hand = h.app.state.engine.panel(1).unwrap().position;
+    h.press_at(to2, PointerButton::Secondary, Modifiers::NONE);
+    h.release_at(to2, PointerButton::Secondary, Modifiers::NONE);
+    assert_eq!(
+        h.app.state.engine.panels().len(),
+        3,
+        "a click after the fork stamps"
+    );
+    assert_eq!(
+        h.app.state.engine.panel(2).unwrap().position,
+        in_hand,
+        "the stamp lands where the panel in hand is"
+    );
+
+    // ...and another one further along.
+    let to3 = to2 + Vec2::new(50.0, 0.0);
+    h.run(vec![egui::Event::PointerMoved(to3)]);
+    let in_hand = h.app.state.engine.panel(1).unwrap().position;
+    h.press_at(to3, PointerButton::Secondary, Modifiers::NONE);
+    h.release_at(to3, PointerButton::Secondary, Modifiers::NONE);
+    assert_eq!(
+        h.app.state.engine.panels().len(),
+        4,
+        "one drag can stamp many copies"
+    );
+    assert_eq!(
+        h.app.state.engine.panel(3).unwrap().position,
+        in_hand,
+        "every stamp lands under the cursor"
+    );
+    assert_eq!(
+        h.app.state.engine.panel(0).unwrap().position,
+        start,
+        "the forked source never moves again"
+    );
+    h.release_at(to3, PointerButton::Primary, Modifiers::NONE);
+}
+
+/// A whole drag is one undo step: the pointer moves through many frames, but
+/// the operation list gains a single entry.
+#[test]
+fn one_drag_is_one_undo_step() {
+    let mut h = harness_with_panel();
+    let start = h.app.state.engine.panel(0).unwrap().position;
+    let from = screen_of(&h, h.app.state.engine.panel(0).unwrap().aabb().center());
+    h.click_at(from);
+    let to = from + Vec2::new(120.0, 40.0);
+    h.drag_from_to(from, to, PointerButton::Primary);
+    let dropped = h.app.state.engine.panel(0).unwrap().position;
+    assert_ne!(dropped, start, "the drag must move the panel");
+
+    h.app.undo();
+    assert_eq!(
+        h.app.state.engine.panel(0).unwrap().position,
+        start,
+        "one undo must put the whole drag back, not step through its frames"
+    );
+    h.app.undo();
+    assert!(
+        h.app.state.engine.panel(0).is_none(),
+        "the drag covered exactly one undo step: the creation is next"
+    );
+}
+
+/// The fork records the copy as one step; the copy's own drag after the fork
+/// is a second one.
+#[test]
+fn a_fork_is_one_undo_step_for_the_copy() {
+    let mut h = harness_with_panel();
+    let start = h.app.state.engine.panel(0).unwrap().position;
+    let from = screen_of(&h, h.app.state.engine.panel(0).unwrap().aabb().center());
+    h.click_at(from);
+    let to = from + Vec2::new(90.0, 0.0);
+    h.press_move(from, to, PointerButton::Primary);
+    h.press_at(to, PointerButton::Secondary, Modifiers::NONE);
+    h.release_at(to, PointerButton::Secondary, Modifiers::NONE);
+    let forked = h.app.state.engine.panel(1).unwrap().position;
+
+    // Move the copy on before dropping it: that is a second edit.
+    let further = to + Vec2::new(60.0, 0.0);
+    h.run(vec![egui::Event::PointerMoved(further)]);
+    assert_ne!(
+        h.app.state.engine.panel(1).unwrap().position,
+        forked,
+        "the copy follows the pointer"
+    );
+    h.release_at(further, PointerButton::Primary, Modifiers::NONE);
+
+    h.app.undo();
+    assert!(
+        h.app.state.engine.panel(1).is_some(),
+        "the first undo takes the copy back to its fork position"
+    );
+    assert_eq!(h.app.state.engine.panel(1).unwrap().position, forked);
+    assert_eq!(
+        h.app.state.engine.panel(0).unwrap().position,
+        start,
+        "the source never left its place"
+    );
+
+    h.app.undo();
+    assert!(
+        h.app.state.engine.panel(1).is_none(),
+        "the next undo removes the forked copy"
+    );
+    assert_eq!(h.app.state.engine.panel(0).unwrap().position, start);
+}
+
 /// A panel drag released over a docker stops there instead of staying stuck.
 #[test]
 fn a_panel_drag_released_over_a_docker_stops() {
@@ -520,7 +772,7 @@ fn a_panel_drag_released_over_a_docker_stops() {
     h.release_at(over_ribbon, PointerButton::Primary, Modifiers::NONE);
     assert_eq!(
         h.app.interaction,
-        pro100r_ui::app::viewport::Gesture::None,
+        Gesture::None,
         "the drag must end when released over a docker"
     );
 }
@@ -572,6 +824,69 @@ fn dragging_a_side_handle_resizes_only_that_side() {
     );
 }
 
+/// A handle resize is one undo step too, not one per frame.
+#[test]
+fn one_resize_drag_is_one_undo_step() {
+    let mut h = harness_with_panel();
+    h.app.state.select_only(0);
+    h.frame();
+    let handle = h.app.resize_handles().into_iter().next().expect("a handle");
+    let (axis, sign) = handle.axes[0];
+    let before = h.app.state.engine.panel(0).unwrap().aabb().size();
+    let from = screen_of(&h, handle.position);
+    let ahead = handle.position + Vec3::ZERO.with_component(axis.index(), sign * 120.0);
+    let to = screen_of(&h, ahead);
+    h.drag_from_to(from, to, PointerButton::Primary);
+    let stretched = h.app.state.engine.panel(0).unwrap().aabb().size();
+    assert_ne!(stretched, before, "the handle drag must resize the panel");
+
+    h.app.undo();
+    assert_eq!(
+        h.app.state.engine.panel(0).unwrap().aabb().size(),
+        before,
+        "one undo must put the whole resize back"
+    );
+}
+
+/// A right-click during a side-handle drag cancels the resize: the panel takes
+/// its start size back and no context menu opens.
+#[test]
+fn right_click_during_a_side_handle_drag_cancels_the_resize() {
+    let mut h = harness_with_panel();
+    h.app.state.select_only(0);
+    h.frame();
+    let handle = h.app.resize_handles().into_iter().next().expect("a handle");
+    let (axis, sign) = handle.axes[0];
+    let before = h.app.state.engine.panel(0).unwrap().aabb();
+    let from = screen_of(&h, handle.position);
+    let ahead = handle.position + Vec3::ZERO.with_component(axis.index(), sign * 120.0);
+    let to = screen_of(&h, ahead);
+    h.press_move(from, to, PointerButton::Primary);
+    let stretched = h.app.state.engine.panel(0).unwrap().aabb();
+    assert!(
+        (stretched.size() - before.size()).length() > 1e-6,
+        "the handle drag must resize the panel first"
+    );
+
+    h.press_at(to, PointerButton::Secondary, Modifiers::NONE);
+    assert!(
+        h.app.state.context_menu.is_none(),
+        "a right-click that cancels a resize must not open the context menu"
+    );
+    assert_eq!(h.app.interaction, Gesture::None, "the resize must end");
+    let after = h.app.state.engine.panel(0).unwrap().aabb();
+    assert!(
+        (after.size() - before.size()).length() < 1e-6,
+        "the panel must take its start size back: {:?} vs {:?}",
+        after.size(),
+        before.size()
+    );
+    assert!(
+        (after.min - before.min).length() < 1e-6,
+        "both faces must return"
+    );
+}
+
 /// The FeatureManager selects a panel by name; double-clicking opens the
 /// PropertyManager.
 #[test]
@@ -591,6 +906,28 @@ fn the_feature_manager_selects_a_panel() {
     assert!(
         h.app.state.settings.is_some(),
         "double-clicking the tree opens the PropertyManager"
+    );
+}
+
+/// The FeatureManager filter narrows the tree to matching panel names.
+#[test]
+fn the_feature_filter_narrows_the_tree() {
+    let mut h = harness_with_panel();
+    h.app
+        .add_panel_at(ActiveSurface::Floor, Vec3::new(3000.0, 1500.0, 0.0))
+        .expect("the second panel must be placed");
+    h.frames(2);
+    assert!(h.has("feature-filter"), "the tree carries a filter field");
+
+    h.replace_text("feature-filter", "Panel 2");
+    h.frames(2);
+    assert!(
+        !h.has("feature-panel-0"),
+        "the non-matching panel is filtered out"
+    );
+    assert!(
+        h.has("feature-panel-1"),
+        "the matching panel stays in the tree"
     );
 }
 
@@ -837,7 +1174,10 @@ fn right_clicking_empty_space_restores_all_hidden_panels() {
     let mut h = EditorHarness::new(root);
     assert_eq!(h.app.hidden_count(), 2);
 
-    h.right_click_at(Pos2::new(SCREEN.x - 40.0, SCREEN.y - 60.0));
+    h.right_click_at(Pos2::new(
+        SCREEN.x - Tokens::get().inspector_w - 20.0,
+        SCREEN.y - 60.0,
+    ));
     assert!(
         h.has("context-menu"),
         "empty space must open a context menu: {:?}",
@@ -942,7 +1282,10 @@ fn escape_closes_the_context_menu() {
 #[test]
 fn a_disabled_restore_row_does_not_act() {
     let mut h = harness_with_panel();
-    h.right_click_at(Pos2::new(SCREEN.x - 40.0, SCREEN.y - 60.0));
+    h.right_click_at(Pos2::new(
+        SCREEN.x - Tokens::get().inspector_w - 20.0,
+        SCREEN.y - 60.0,
+    ));
     assert!(h.has("context-show-all"), "the row is still listed");
     assert_eq!(h.app.hidden_count(), 0);
 
@@ -1090,6 +1433,65 @@ fn dragging_a_group_moves_every_member_by_one_delta() {
     assert!(
         (first - second).length() < 1e-6,
         "both members move by the same delta: {first:?} vs {second:?}"
+    );
+}
+
+/// A group drag forks every member: the group goes back to where the drag
+/// started, and standalone copies of its members continue the drag.
+#[test]
+fn right_click_during_a_group_drag_forks_every_member() {
+    let mut h = grouped_harness();
+    let starts: Vec<Vec3> = (0..2)
+        .map(|index| h.app.state.engine.panel(index).unwrap().position)
+        .collect();
+    let from = screen_of(&h, h.app.state.engine.panel(0).unwrap().aabb().center());
+    h.click_at(from);
+    let to = from + Vec2::new(90.0, 0.0);
+    h.press_move(from, to, PointerButton::Primary);
+    let dragged: Vec<Vec3> = (0..2)
+        .map(|index| h.app.state.engine.panel(index).unwrap().position)
+        .collect();
+    let id = h.app.state.engine.groups()[0].id;
+
+    h.press_at(to, PointerButton::Secondary, Modifiers::NONE);
+    assert!(
+        h.app.state.context_menu.is_none(),
+        "the fork must not open the context menu"
+    );
+    assert_eq!(
+        h.app.state.engine.panels().len(),
+        4,
+        "every dragged member leaves a copy"
+    );
+    for (index, start) in starts.iter().enumerate() {
+        assert_eq!(
+            h.app.state.engine.panel(index).unwrap().position,
+            *start,
+            "member {index} of the group returns to its start"
+        );
+    }
+    let mut copies: Vec<Vec3> = (2..4)
+        .map(|index| h.app.state.engine.panel(index).unwrap().position)
+        .collect();
+    copies.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut expected = dragged.clone();
+    expected.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(copies, expected, "the copies are under the cursor");
+    for index in 2..4 {
+        assert!(
+            h.app.state.engine.panel(index).unwrap().group.is_none(),
+            "a copy joins no group"
+        );
+    }
+    assert_eq!(
+        h.app.state.engine.group_members(id),
+        vec![0, 1],
+        "the group keeps its members"
+    );
+    let selection = h.app.state.selected_indices();
+    assert!(
+        selection.iter().all(|index| (2..4).contains(index)),
+        "the copies are the selection now: {selection:?}"
     );
 }
 

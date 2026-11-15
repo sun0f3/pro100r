@@ -33,16 +33,20 @@ pub struct RecentProject {
 /// The app's user-data directory. The `PRO100R_DATA_DIR` environment
 /// variable overrides it, which makes the storage layer testable without
 /// touching the user's real data directory.
-pub fn project_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     if let Ok(override_dir) = std::env::var("PRO100R_DATA_DIR") {
-        return PathBuf::from(override_dir).join("projects");
+        return PathBuf::from(override_dir);
     }
-    // macOS: ~/Library/Application Support/pro100r/projects
+    // macOS: ~/Library/Application Support/pro100r
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home)
         .join("Library/Application Support")
         .join("pro100r")
-        .join("projects")
+}
+
+/// The directory saved project files live in.
+pub fn project_dir() -> PathBuf {
+    data_dir().join("projects")
 }
 
 /// A sanitized file path for a project name: characters outside the

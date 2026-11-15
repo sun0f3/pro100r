@@ -6,7 +6,7 @@
 //! application instead of a foreign control.
 
 use egui::Context;
-use pro100r_core::theme::Tokens;
+use pro100r_core::theme::{Theme, Tokens};
 
 use super::{accent, ink, ink_dim, rgb};
 
@@ -14,7 +14,10 @@ use super::{accent, ink, ink_dim, rgb};
 /// every frame.
 pub fn apply(ctx: &Context) {
     let t = Tokens::get();
-    let mut visuals = egui::Visuals::dark();
+    let mut visuals = match Theme::current() {
+        Theme::Dark => egui::Visuals::dark(),
+        Theme::Light => egui::Visuals::light(),
+    };
     visuals.panel_fill = rgb(t.panel);
     visuals.window_fill = rgb(t.surface);
     visuals.extreme_bg_color = rgb(t.field);

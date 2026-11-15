@@ -14,6 +14,7 @@ use crate::app::shell::RootView;
 use crate::app::AppState;
 use pro100r_core::document::View;
 use pro100r_core::scene::ContactMode;
+use pro100r_core::theme::Theme;
 use pro100r_engine::movement::MoveDirection;
 
 /// A user action, identified by a stable string in menus and the registry.
@@ -47,7 +48,10 @@ pub enum CommandId {
     ContactsAll,
     ContactsOff,
     FeatureManagerToggle,
+    InspectorToggle,
     Fullscreen,
+    ThemeDark,
+    ThemeLight,
 }
 
 /// The ribbon/menu grouping of a command.
@@ -94,7 +98,10 @@ impl CommandId {
         CommandId::ContactsAll,
         CommandId::ContactsOff,
         CommandId::FeatureManagerToggle,
+        CommandId::InspectorToggle,
         CommandId::Fullscreen,
+        CommandId::ThemeDark,
+        CommandId::ThemeLight,
     ];
 
     /// The stable id: used by the menu items, the ribbon widgets and tests.
@@ -128,7 +135,10 @@ impl CommandId {
             CommandId::ContactsAll => "display.contacts.all",
             CommandId::ContactsOff => "display.contacts.off",
             CommandId::FeatureManagerToggle => "view.feature-manager",
+            CommandId::InspectorToggle => "view.inspector",
             CommandId::Fullscreen => "window.fullscreen",
+            CommandId::ThemeDark => "view.theme.dark",
+            CommandId::ThemeLight => "view.theme.light",
         }
     }
 
@@ -163,7 +173,10 @@ impl CommandId {
             CommandId::ContactsAll => "Contacts: All",
             CommandId::ContactsOff => "Contacts: Off",
             CommandId::FeatureManagerToggle => "FeatureManager",
+            CommandId::InspectorToggle => "Inspector",
             CommandId::Fullscreen => "Fullscreen",
+            CommandId::ThemeDark => "Dark Theme",
+            CommandId::ThemeLight => "Light Theme",
         }
     }
 
@@ -210,7 +223,10 @@ impl CommandId {
             | CommandId::ViewTop
             | CommandId::ViewBottom
             | CommandId::ViewFit
-            | CommandId::FeatureManagerToggle => Group::View,
+            | CommandId::FeatureManagerToggle
+            | CommandId::InspectorToggle
+            | CommandId::ThemeDark
+            | CommandId::ThemeLight => Group::View,
             CommandId::ModeToggle => Group::Modes,
             CommandId::ShadowsToggle | CommandId::Fullscreen => Group::Display,
             CommandId::ContactsSelected | CommandId::ContactsAll | CommandId::ContactsOff => {
@@ -255,7 +271,10 @@ pub fn checked(command: CommandId, state: &AppState) -> bool {
         CommandId::ContactsAll => state.contact_mode == ContactMode::All,
         CommandId::ContactsOff => state.contact_mode == ContactMode::Off,
         CommandId::FeatureManagerToggle => state.show_feature_manager,
+        CommandId::InspectorToggle => state.show_inspector,
         CommandId::Fullscreen => state.fullscreen,
+        CommandId::ThemeDark => Theme::current() == Theme::Dark,
+        CommandId::ThemeLight => Theme::current() == Theme::Light,
         CommandId::ViewPerspective => state.engine.view() == View::Perspective,
         CommandId::ViewFront => state.engine.view() == View::Front,
         CommandId::ViewRear => state.engine.view() == View::Rear,
@@ -303,7 +322,10 @@ pub fn run(command: CommandId, root: &mut RootView) -> bool {
         CommandId::ContactsAll => root.state.contact_mode = ContactMode::All,
         CommandId::ContactsOff => root.state.contact_mode = ContactMode::Off,
         CommandId::FeatureManagerToggle => root.toggle_feature_manager(),
+        CommandId::InspectorToggle => root.toggle_inspector(),
         CommandId::Fullscreen => root.toggle_fullscreen(),
+        CommandId::ThemeDark => root.set_theme(Theme::Dark),
+        CommandId::ThemeLight => root.set_theme(Theme::Light),
     }
     true
 }
@@ -431,6 +453,10 @@ pub fn menus(state: &AppState) -> Vec<ui_kit_menu::Menu> {
             .separator()
             .item(item(CommandId::ViewFit))
             .item(item(CommandId::FeatureManagerToggle))
+            .item(item(CommandId::InspectorToggle))
+            .separator()
+            .item(item(CommandId::ThemeDark))
+            .item(item(CommandId::ThemeLight))
             .separator()
             .item(item(CommandId::Fullscreen)),
         ui_kit_menu::Menu::new("Insert").item(item(CommandId::PanelAdd)),

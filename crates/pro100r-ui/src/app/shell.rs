@@ -25,21 +25,21 @@ use pro100r_core::document::{
     Axis, CollisionMode, GroupId, Orientation, Panel, Project, Room, View,
 };
 use pro100r_core::geometry::{Aabb, Vec3};
-use pro100r_core::io::storage;
+use pro100r_core::io::{appearance, storage};
 use pro100r_core::scene::camera::{ease_in_out, Camera, ViewInsets, VIEWPORT};
 use pro100r_core::scene::pick::{nearest_face, ActiveSurface};
 use pro100r_core::scene::ContactMode;
-use pro100r_core::theme::Tokens;
+use pro100r_core::theme::{Theme, Tokens};
 use pro100r_engine::movement::{
     keyboard_move, keyboard_move_axes, move_selection, move_selection_to_limit, move_to_limit,
     resize_axis, KeyboardMove, KeyboardStep, MoveDirection,
 };
 use pro100r_engine::{EditKind, Engine};
 
-use crate::app::viewport::{Gesture, ResizeHandle};
+use crate::app::viewport::{DragSource, Gesture, ResizeHandle};
 use crate::app::{
-    command_manager, context_menu, feature_manager, files, group_settings, heads_up, menu_bar,
-    property_manager, status_bar, viewport, AppState, ContextTarget, GroupSettingsState,
+    command_manager, context_menu, feature_manager, files, group_settings, heads_up, inspector,
+    menu_bar, property_manager, status_bar, viewport, AppState, ContextTarget, GroupSettingsState,
     PanelSettingsState, SaveAsState, ToolbarTab,
 };
 use crate::ui_kit::{frame, registry, widgets, Surface};
@@ -67,6 +67,8 @@ pub struct Chrome {
     pub feature: Rect,
     pub status: Rect,
     pub heads_up: Rect,
+    /// The Inspector rail on the right, or `Rect::ZERO` when hidden.
+    pub inspector: Rect,
     pub align: Rect,
     /// Whether the align Docker is on screen (a multi-selection raises it).
     pub align_visible: bool,
@@ -88,6 +90,7 @@ impl Chrome {
                 feature: Rect::ZERO,
                 status: Rect::ZERO,
                 heads_up: Rect::ZERO,
+                inspector: Rect::ZERO,
                 align: Rect::ZERO,
                 align_visible: false,
                 dockers_visible: false,
@@ -112,11 +115,25 @@ impl Chrome {
         } else {
             Rect::ZERO
         };
-        let heads_up_height = t.control_h + t.space_2;
+        let inspector_visible = state.show_inspector && screen.width() >= 1180.0;
+        let inspector = if inspector_visible {
+            Rect::from_min_max(
+                egui::pos2(screen.right() - t.inspector_w, content_top),
+                egui::pos2(screen.right(), content_bottom),
+            )
+        } else {
+            Rect::ZERO
+        };
+        let heads_up_height = t.control_h + t.space_4;
         let heads_up_width = 470.0;
+        let heads_up_right = if inspector == Rect::ZERO {
+            screen.right()
+        } else {
+            inspector.left()
+        };
         let heads_up = Rect::from_min_size(
             egui::pos2(
-                screen.right() - heads_up_width - t.space_2,
+                heads_up_right - heads_up_width - t.space_2,
                 content_top + t.space_2,
             ),
             egui::vec2(heads_up_width, heads_up_height),
@@ -141,6 +158,7 @@ impl Chrome {
             feature,
             status,
             heads_up,
+            inspector,
             align,
             align_visible: state.selection_count() > 1,
             dockers_visible: true,
@@ -164,7 +182,11 @@ impl Chrome {
             } else {
                 (self.feature.right() - self.screen.left()) as f64
             },
-            right: 0.0,
+            right: if self.inspector == Rect::ZERO {
+                0.0
+            } else {
+                (self.screen.right() - self.inspector.left()) as f64
+            },
         }
     }
 
@@ -176,6 +198,9 @@ impl Chrome {
         let mut rects = vec![self.app_bar, self.ribbon, self.status, self.heads_up];
         if self.feature != Rect::ZERO {
             rects.push(self.feature);
+        }
+        if self.inspector != Rect::ZERO {
+            rects.push(self.inspector);
         }
         if self.align_visible {
             rects.push(self.align);
@@ -250,8 +275,10 @@ impl RootView {
                 show_shadows: false,
                 contact_mode: ContactMode::Selected,
                 show_feature_manager: true,
+                show_inspector: true,
                 hidden: std::collections::BTreeSet::new(),
                 collapsed_groups: std::collections::BTreeSet::new(),
+                feature_filter: String::new(),
                 context_menu: None,
                 open_menu: None,
                 save_as: None,
@@ -288,6 +315,7 @@ impl RootView {
     /// overlays.
     pub fn ui(&mut self, ctx: &Context) {
         registry::begin_frame();
+        crate::ui_kit::style::apply(ctx);
         self.state.shift_held = ctx.input(|i| i.modifiers.shift);
         self.advance_animation();
 
@@ -334,12 +362,14 @@ impl RootView {
                         rect: chrome.viewport,
                         blocked: &blocked,
                         modal_open: dialog_open,
+                        heads_up: chrome.heads_up,
                     },
                 );
                 if chrome.dockers_visible {
                     menu_bar::show(self, ui, &chrome);
                     command_manager::show(self, ui, &chrome);
                     feature_manager::show(self, ui, &chrome);
+                    inspector::show(self, ui, &chrome);
                     heads_up::show(self, ui, &chrome);
                     status_bar::show(self, ui, &chrome);
                     if self.state.selection_count() > 1 {
@@ -1066,9 +1096,27 @@ impl RootView {
         self.state.show_shadows = !self.state.show_shadows;
     }
 
+    /// Installs `theme`, remembers it for the next launch and lets the next
+    /// frame repaint with the new palette. The theme is a user preference, not
+    /// document data: it is never saved into the project or the undo history.
+    pub fn set_theme(&mut self, theme: Theme) {
+        if Theme::current() == theme {
+            return;
+        }
+        Theme::install(theme);
+        if let Err(error) = appearance::save(appearance::Appearance { theme }) {
+            self.state.status_message = Some(format!("Could not save the theme: {error}"));
+        }
+    }
+
     /// Shows or hides the FeatureManager design tree.
     pub fn toggle_feature_manager(&mut self) {
         self.state.show_feature_manager = !self.state.show_feature_manager;
+    }
+
+    /// Shows or hides the Inspector rail on the right.
+    pub fn toggle_inspector(&mut self) {
+        self.state.show_inspector = !self.state.show_inspector;
     }
 
     /// Temporarily hides a panel: it leaves the viewport but stays in the
@@ -1193,16 +1241,28 @@ impl RootView {
 
     /// Stops the viewport's gesture where it is. The pointer left the viewport
     /// without releasing the button there, so nothing else will end the
-    /// gesture.
+    /// gesture. The move the gesture previewed becomes its one undo step.
     pub fn cancel_gesture(&mut self) {
         let gesture = std::mem::replace(&mut self.interaction, Gesture::None);
-        if matches!(gesture, Gesture::None) {
-            return;
+        match gesture {
+            Gesture::Drag { anchors, .. } => self.end_gesture(&anchors, EditKind::Move),
+            Gesture::Resize {
+                index,
+                anchor_panel,
+                ..
+            } => self.end_gesture(&[(index, anchor_panel)], EditKind::Resize),
+            Gesture::GroupResize { anchors, .. } => {
+                self.end_gesture(&anchors, EditKind::Resize);
+            }
+            _ => {}
         }
-        if matches!(
-            gesture,
-            Gesture::Drag { .. } | Gesture::Resize { .. } | Gesture::GroupResize { .. }
-        ) {
+    }
+
+    /// Records a panel gesture's net effect as one undoable edit. The gesture
+    /// previews its live state every frame, so the document already holds the
+    /// result; this only adds the single history step a whole drag deserves.
+    pub fn end_gesture(&mut self, anchors: &[(usize, Panel)], kind: EditKind) {
+        if self.state.engine.commit_gesture(anchors, kind) {
             self.refresh_conflicts();
         }
     }
@@ -1329,9 +1389,7 @@ impl RootView {
         ) else {
             return false;
         };
-        self.state
-            .engine
-            .replace_panel(index, resized, EditKind::Resize);
+        self.state.engine.preview_panels(vec![(index, resized)]);
         self.refresh_conflicts();
         true
     }
@@ -1362,9 +1420,7 @@ impl RootView {
         ) else {
             return false;
         };
-        self.state
-            .engine
-            .replace_panel(index, resized, EditKind::Resize);
+        self.state.engine.preview_panels(vec![(index, resized)]);
         self.refresh_conflicts();
         true
     }
@@ -1393,7 +1449,8 @@ impl RootView {
         ) else {
             return false;
         };
-        let changed = self.state.engine.replace_panels(changes, EditKind::Resize);
+        let changed = !changes.is_empty();
+        self.state.engine.preview_panels(changes);
         self.refresh_conflicts();
         changed
     }
@@ -1554,8 +1611,143 @@ impl RootView {
         }
     }
 
-    /// Escape, in priority order: close the open dropdown or dialog, cancel a
-    /// gesture or a camera transition, clear the selection, leave fullscreen.
+    /// A right-click that lands while a panel gesture is in flight. During a
+    /// move drag every press is a stamp: it leaves a standalone copy of the
+    /// dragged panels where they are at that instant — under the cursor — and
+    /// the drag keeps going with the panels in hand, so one drag can stamp as
+    /// many copies as the user clicks. Any other panel gesture is cancelled.
+    /// A right-click with no gesture in flight is not consumed, so the caller
+    /// opens the context menu.
+    pub fn right_click_in_gesture(&mut self, local: (f64, f64), size: (f64, f64)) -> bool {
+        match self.interaction.clone() {
+            Gesture::Drag {
+                anchors, source, ..
+            } => {
+                match source {
+                    DragSource::Original => self.fork_drag(&anchors, local, size),
+                    DragSource::Copy => self.stamp_gesture_panels(&anchors),
+                }
+                true
+            }
+            Gesture::Press { .. } => {
+                self.interaction = Gesture::None;
+                true
+            }
+            Gesture::Resize { .. } | Gesture::GroupResize { .. } => {
+                self.cancel_resize_gesture();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The first right-click of a drag forks the panel: a copy keeps the drag
+    /// under the cursor, and the source goes back to the position the drag
+    /// started from. The drag's live moves were never recorded, so the fork
+    /// leaves no undo step for the source — only the copy is one.
+    fn fork_drag(&mut self, anchors: &[(usize, Panel)], local: (f64, f64), size: (f64, f64)) {
+        let copies: Vec<Panel> = anchors
+            .iter()
+            .filter_map(|(index, _)| self.state.engine.panel(*index).cloned())
+            .collect();
+        if copies.is_empty() {
+            return;
+        }
+        // The source goes back where the drag started.
+        self.state.engine.preview_panels(anchors.to_vec());
+        let added = self.state.engine.duplicate_panels(copies);
+        let in_hand: Vec<(usize, Panel)> = added
+            .iter()
+            .filter_map(|index| {
+                self.state
+                    .engine
+                    .panel(*index)
+                    .map(|panel| (*index, panel.clone()))
+            })
+            .collect();
+        if in_hand.is_empty() {
+            return;
+        }
+        // The copy is what the user drags now: the selection and the gesture
+        // follow it, so the drag continues from the very same place.
+        self.state.selected = Some(in_hand[0].0);
+        self.state.multi_selected = in_hand.iter().skip(1).map(|(index, _)| *index).collect();
+        // Re-anchor the drag on the copy. The grab point is recomputed at the
+        // current pointer, because the copy is grabbed where the source was:
+        // keeping the old anchor would apply the drag's delta twice.
+        let hit = crate::app::viewport::drag_anchor_hit(self, &in_hand[0].1, local, size);
+        let Some(hit) = hit else {
+            self.interaction = Gesture::None;
+            self.refresh_conflicts();
+            self.report_copies(in_hand.len());
+            return;
+        };
+        if let Gesture::Drag {
+            index,
+            anchor_panel,
+            anchor_hit,
+            anchors,
+            source,
+            ..
+        } = &mut self.interaction
+        {
+            *index = in_hand[0].0;
+            *anchor_panel = in_hand[0].1.clone();
+            *anchor_hit = hit;
+            *anchors = in_hand.clone();
+            *source = DragSource::Copy;
+        }
+        self.refresh_conflicts();
+        self.report_copies(in_hand.len());
+    }
+
+    /// Stamps a standalone copy of every dragged panel where it is right now.
+    /// The copies are the panels the user leaves behind; the originals stay in
+    /// hand. One undoable command per stamp.
+    fn stamp_gesture_panels(&mut self, anchors: &[(usize, Panel)]) {
+        let copies: Vec<Panel> = anchors
+            .iter()
+            .filter_map(|(index, _)| self.state.engine.panel(*index).cloned())
+            .collect();
+        let added = self.state.engine.duplicate_panels(copies);
+        if added.is_empty() {
+            return;
+        }
+        self.refresh_conflicts();
+        self.report_copies(added.len());
+    }
+
+    /// Reports a fork or a stamp in the status line.
+    fn report_copies(&mut self, count: usize) {
+        self.state.status_message = Some(match count {
+            1 => "Panel cloned".to_string(),
+            count => format!("{count} panels cloned"),
+        });
+    }
+
+    /// Cancels a resize gesture: the panel or group box takes its start state
+    /// back. A resize only previews its live state, so nothing was recorded and
+    /// the cancelled resize leaves no undo step. Moves are not cancelled — a
+    /// right-click during a move drag forks and stamps instead (ADR-0013).
+    fn cancel_resize_gesture(&mut self) {
+        let gesture = self.interaction.clone();
+        let panels = match gesture {
+            Gesture::Resize {
+                index,
+                anchor_panel,
+                ..
+            } => vec![(index, anchor_panel)],
+            Gesture::GroupResize { anchors, .. } => anchors,
+            _ => return,
+        };
+        self.interaction = Gesture::None;
+        self.state.engine.preview_panels(panels);
+        self.refresh_conflicts();
+    }
+
+    /// Escape, in priority order: close the open dropdown or dialog, end a
+    /// gesture (recording its one edit) or a camera transition, clear the
+    /// selection, leave fullscreen.
     fn escape(&mut self) {
         if self.state.context_menu.is_some() {
             self.close_context_menu();
@@ -1570,7 +1762,9 @@ impl RootView {
         } else if self.state.open_dialog {
             self.cancel_open();
         } else if !matches!(self.interaction, Gesture::None) {
-            self.interaction = Gesture::None;
+            // The gesture stops where it is, and the move it previewed becomes
+            // its one undo step instead of vanishing from the history.
+            self.cancel_gesture();
         } else if self.view_anim.is_some() {
             self.cancel_view_animation();
         } else if self.state.selection_count() > 0 {

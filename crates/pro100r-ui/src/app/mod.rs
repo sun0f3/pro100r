@@ -23,6 +23,7 @@ pub mod feature_manager;
 pub mod files;
 pub mod group_settings;
 pub mod heads_up;
+pub mod inspector;
 pub mod menu_bar;
 pub mod property_manager;
 pub mod shell;
@@ -99,6 +100,8 @@ pub struct AppState {
     pub contact_mode: ContactMode,
     /// Whether the FeatureManager design tree is docked on the left.
     pub show_feature_manager: bool,
+    /// Whether the Inspector rail is docked on the right.
+    pub show_inspector: bool,
     /// Panels temporarily hidden from the viewport. Presentation state only —
     /// not persisted and never part of the undo history. Hiding a panel keeps
     /// it in the document and in the design tree, where the eye column brings
@@ -107,6 +110,8 @@ pub struct AppState {
     /// The groups whose FeatureManager rows are collapsed. Presentation state
     /// only — not persisted and never part of the undo history.
     pub collapsed_groups: BTreeSet<GroupId>,
+    /// The FeatureManager's search filter. Presentation state only.
+    pub feature_filter: String,
     /// The viewport context menu, if one is open.
     pub context_menu: Option<ContextMenu>,
     /// The index of the menu bar's open dropdown, if any.

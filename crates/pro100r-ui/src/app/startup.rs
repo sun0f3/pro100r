@@ -9,7 +9,7 @@
 use egui::{Context, RichText};
 use pro100r_core::document::{CollisionMode, Project, Room, View};
 use pro100r_core::io::storage::{self, RecentProject};
-use pro100r_core::theme::Tokens;
+use pro100r_core::theme::{Theme, Tokens};
 use pro100r_engine::Engine;
 
 use crate::app::shell::RootView;
@@ -63,6 +63,13 @@ pub struct StartupView {
 
 impl StartupView {
     pub fn new() -> Self {
+        Self::with_theme(Theme::Dark)
+    }
+
+    /// A startup view with `theme` installed. The binary passes the theme it
+    /// read from the settings file; tests and previews get the default.
+    pub fn with_theme(theme: Theme) -> Self {
+        Theme::install(theme);
         Self {
             editor: None,
             pending: PendingRoom::default(),

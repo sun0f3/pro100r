@@ -5,15 +5,17 @@
 //! the scene is never clipped to the free area. What the dockers leave free
 //! only affects the camera's fit (see `ViewInsets`), never projection.
 
-use egui::{Color32, Context, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{
+    Align2, Color32, Context, FontId, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
+};
 use pro100r_core::document::{Axis, Panel};
 use pro100r_core::geometry::{Aabb, Vec3};
 use pro100r_core::scene::camera::Camera;
 use pro100r_core::scene::options::SceneOptions;
 use pro100r_core::scene::pick::{nearest_face, pick_panel_hit_visible, pick_surface};
 use pro100r_core::scene::render::RenderScene;
-use pro100r_core::theme;
-use pro100r_core::theme::Tokens;
+use pro100r_core::theme::{Theme, Tokens};
 use pro100r_engine::movement::{move_on_plane, move_selection};
 use pro100r_engine::EditKind;
 
@@ -173,6 +175,15 @@ pub enum Gesture {
         anchor_panel: Panel,
         anchor_hit: Vec3,
         anchors: Vec<(usize, Panel)>,
+        /// The document's panel count when the drag started. The copies a
+        /// stamp appends are not neighbours of the panel in hand: a copy lands
+        /// exactly where the panel is at that instant, so the collision clamp
+        /// would pin it there instead of letting it follow the pointer.
+        panels_before: usize,
+        /// Whether the panel in hand is still the drag's source or already a
+        /// copy the first right-click made. The clone phase lives inside the
+        /// drag: the first right-click forks, later ones stamp.
+        source: DragSource,
     },
     /// A drag of a side resize handle on the selected panel.
     Resize {
@@ -188,6 +199,19 @@ pub enum Gesture {
     },
 }
 
+/// What the panel in hand is: the panel the drag started on, or a copy the
+/// first right-click forked off. This is the two-state clone phase stored
+/// inside one drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragSource {
+    /// Still the panel the drag started on: the next right-click forks — the
+    /// source returns to where the drag started and a copy keeps the drag.
+    Original,
+    /// A copy: the fork already happened, so a right-click stamps another copy
+    /// where the panel in hand is.
+    Copy,
+}
+
 /// What the viewport needs from the shell to know where it is and what is on
 /// top of it.
 pub struct ViewportInput<'a> {
@@ -197,6 +221,8 @@ pub struct ViewportInput<'a> {
     pub blocked: &'a [Rect],
     /// True while a modal dialog owns the pointer (ADR-0006).
     pub modal_open: bool,
+    /// The heads-up card's rectangle, to place the orientation gizmo under it.
+    pub heads_up: Rect,
 }
 
 /// Paints the scene and applies this frame's pointer input.
@@ -204,6 +230,7 @@ pub fn show(root: &mut RootView, ui: &mut Ui, input: ViewportInput<'_>) {
     let scene_rect = input.rect;
     let blocked = input.blocked;
     let modal_open = input.modal_open;
+    let heads_up = input.heads_up;
 
     let mut options = SceneOptions::new(root.state.engine.view());
     options.selection = root.state.selected_indices();
@@ -251,6 +278,8 @@ pub fn show(root: &mut RootView, ui: &mut Ui, input: ViewportInput<'_>) {
             StrokeKind::Inside,
         );
     }
+    paint_annotations(&painter, root, &camera, rect, size);
+    paint_gizmo(&painter, root, &camera, rect, size, heads_up);
 
     apply_input(root, &ctx, rect, size, &blocked_at);
 }
@@ -340,7 +369,14 @@ fn apply_input(
                 };
             }
         }
-        if inside && pointer.button_pressed(PointerButton::Secondary) {
+        // A right-click while a panel gesture is in flight belongs to the
+        // gesture: during a move drag every press stamps a copy of the dragged
+        // panels where they are at that instant, and the drag keeps going; any
+        // other panel gesture is cancelled. Either way the context menu stays
+        // shut.
+        let right_click = pointer.button_pressed(PointerButton::Secondary);
+        let consumed = right_click && root.right_click_in_gesture(local(pos), size);
+        if inside && right_click && !consumed {
             root.cancel_view_animation();
             match pick_visible(root, local(pos), size) {
                 Some(index) => {
@@ -481,9 +517,21 @@ fn finish_primary(
             }
             root.hover = picked;
         }
-        Gesture::Drag { .. } | Gesture::Resize { .. } | Gesture::GroupResize { .. } => {
+        Gesture::Drag { anchors, .. } => {
+            root.end_gesture(&anchors, EditKind::Move);
             root.hover = pick_visible(root, local, size);
-            root.refresh_conflicts();
+        }
+        Gesture::Resize {
+            index,
+            anchor_panel,
+            ..
+        } => {
+            root.end_gesture(&[(index, anchor_panel)], EditKind::Resize);
+            root.hover = pick_visible(root, local, size);
+        }
+        Gesture::GroupResize { anchors, .. } => {
+            root.end_gesture(&anchors, EditKind::Resize);
+            root.hover = pick_visible(root, local, size);
         }
         _ => {}
     }
@@ -508,6 +556,30 @@ fn zoom_anchor(state: &crate::app::AppState, local: (f64, f64), size: (f64, f64)
     .map(|(_, point)| point)
 }
 
+/// The point where the pointer ray grabs `panel`: the ray crosses the drag
+/// plane through the panel's centre, parallel to its camera-facing face. The
+/// drag resolves every frame from this anchor, and a fork re-anchors it to the
+/// copy so the drag continues from the same spot.
+pub(crate) fn drag_anchor_hit(
+    root: &RootView,
+    panel: &Panel,
+    local: (f64, f64),
+    size: (f64, f64),
+) -> Option<Vec3> {
+    let (origin, dir) = root.state.camera.unproject(local, size)?;
+    let aabb = panel.aabb();
+    let axis = nearest_face(&aabb, &root.state.camera).index();
+    let d = dir.component(axis);
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let t = (aabb.center().component(axis) - origin.component(axis)) / d;
+    if t <= 0.0 {
+        return None;
+    }
+    Some(origin + dir * t)
+}
+
 /// Starts a panel drag on the selected panel: the press ray hits the plane
 /// through the panel's centre, parallel to its camera-facing face.
 fn begin_drag(
@@ -518,18 +590,7 @@ fn begin_drag(
 ) -> Option<Gesture> {
     let state = &root.state;
     let panel = state.engine.panel(index)?.clone();
-    let (origin, dir) = state.camera.unproject(press_local, size)?;
-    let normal = nearest_face(&panel.aabb(), &state.camera);
-    let axis = normal.index();
-    let plane = panel.aabb().center().component(axis);
-    let d = dir.component(axis);
-    if d.abs() < 1e-9 {
-        return None;
-    }
-    let t = (plane - origin.component(axis)) / d;
-    if t <= 0.0 {
-        return None;
-    }
+    let anchor_hit = drag_anchor_hit(root, &panel, press_local, size)?;
     let anchors: Vec<(usize, Panel)> = if root.selected_group().is_some() {
         state
             .selected_indices()
@@ -547,8 +608,10 @@ fn begin_drag(
     Some(Gesture::Drag {
         index,
         anchor_panel: panel,
-        anchor_hit: origin + dir * t,
+        anchor_hit,
         anchors,
+        panels_before: root.state.engine.panels().len(),
+        source: DragSource::Original,
     })
 }
 
@@ -560,6 +623,8 @@ fn apply_drag(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
         anchor_panel,
         anchor_hit,
         anchors,
+        panels_before,
+        ..
     } = root.interaction.clone()
     else {
         return;
@@ -580,23 +645,28 @@ fn apply_drag(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
     }
     let hit = origin + dir * t;
     let delta = (hit - anchor_hit).with_component(axis, 0.0);
+    // The copies a clone gesture left behind are not obstacles for the panel
+    // in hand: they sit where the drag started, and treating them as
+    // neighbours would pin it back to that spot.
+    let panels = root.state.engine.panels();
+    let panels = &panels[..panels_before.min(panels.len())];
     if anchors.len() > 1 {
         let changes = move_selection(
             &anchors,
-            root.state.engine.panels(),
+            panels,
             &root.state.engine.project().room,
             delta,
             root.state.engine.collision_mode(),
             root.state.shift_held,
         );
         if !changes.is_empty() {
-            root.state.engine.replace_panels(changes, EditKind::Move);
+            root.state.engine.preview_panels(changes);
         }
     } else {
         let position = move_on_plane(
             &anchor_panel,
             index,
-            root.state.engine.panels(),
+            panels,
             &root.state.engine.project().room,
             delta,
             root.state.engine.collision_mode(),
@@ -604,9 +674,7 @@ fn apply_drag(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
         );
         let mut panel = anchor_panel;
         panel.position = position;
-        root.state
-            .engine
-            .replace_panel(index, panel, EditKind::Move);
+        root.state.engine.preview_panels(vec![(index, panel)]);
     }
     root.refresh_conflicts();
     root.hover = Some(index);
@@ -630,13 +698,16 @@ fn apply_handle_drag(root: &mut RootView, local: (f64, f64), size: (f64, f64)) {
             index,
             anchor_panel,
             handle,
+            ..
         } => {
             if root.state.selected != Some(index) {
                 return;
             }
             (handle, index, vec![(index, anchor_panel)])
         }
-        Gesture::GroupResize { anchors, handle } => {
+        Gesture::GroupResize {
+            anchors, handle, ..
+        } => {
             let Some((index, _)) = anchors.first() else {
                 return;
             };
@@ -700,8 +771,9 @@ fn paint_handles(
     size: (f64, f64),
 ) {
     let half = HANDLE_SIZE as f32 / 2.0;
-    let fill = scene_color(&theme::scene::HANDLE_FILL);
-    let edge = scene_color(&theme::scene::HANDLE_EDGE);
+    let palette = Theme::current().scene();
+    let fill = scene_color(&palette.handle_fill);
+    let edge = scene_color(&palette.handle_edge);
     for handle in handles {
         let Some((x, y)) = camera.project(handle.position, size) else {
             continue;
@@ -711,6 +783,504 @@ fn paint_handles(
         painter.rect_filled(square, 0.0, fill);
         painter.rect_stroke(square, 0.0, Stroke::new(1.5_f32, edge), StrokeKind::Inside);
     }
+}
+
+/// Dimensions and the selection badge for the selected (or hovered) panel.
+///
+/// Dimensions follow the panel's large face: the L/W edges closest to the
+/// camera are annotated with offset dimension lines instead of an abstract
+/// screen-space box. When that face is edge-on (or projects too small) the
+/// annotation falls back to the projected bounding box.
+fn paint_annotations(
+    painter: &egui::Painter,
+    root: &RootView,
+    camera: &Camera,
+    viewport: Rect,
+    size: (f64, f64),
+) {
+    let Some(index) = root.state.selected.or(root.hover) else {
+        return;
+    };
+    let Some(panel) = root.state.engine.panel(index) else {
+        return;
+    };
+    let palette = Theme::current().scene();
+    let tokens = Tokens::get();
+    let dimension = scene_color(&palette.dimension);
+    let dimension_text = scene_color(&palette.dimension_text);
+
+    let face = panel_face(panel, camera);
+    let mut badge_rect = None;
+    if let Some(face) = face {
+        if let Some(points) = project_face(camera, &face.corners, viewport, size) {
+            let bounds = bounds_of(&points);
+            // At overview scale dimension lines are longer than the panel
+            // itself and turn into clutter; keep the compact box until the
+            // face is big enough to read.
+            if polygon_area(&points) >= 4000.0 && bounds.width().min(bounds.height()) >= 120.0 {
+                for index in 0..4 {
+                    dashed_line(
+                        painter,
+                        points[index],
+                        points[(index + 1) % 4],
+                        dimension.gamma_multiply(0.55),
+                    );
+                }
+                let centre = Pos2::new(
+                    points.iter().map(|point| point.x).sum::<f32>() / 4.0,
+                    points.iter().map(|point| point.y).sum::<f32>() / 4.0,
+                );
+                // The corner lowest on screen gives the conventional
+                // bottom-right dimension pair.
+                let corner = points
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| (a.1.x + a.1.y).total_cmp(&(b.1.x + b.1.y)))
+                    .map(|(index, _)| index)
+                    .unwrap_or(0);
+                let edges = [(corner, (corner + 1) % 4), ((corner + 3) % 4, corner)];
+                let edge_world = |pair: (usize, usize)| {
+                    let a = face.corners[pair.0];
+                    let b = face.corners[pair.1];
+                    (b - a).length()
+                };
+                let (length_edge, width_edge) = if (edge_world(edges[0]) - panel.length).abs()
+                    <= (edge_world(edges[1]) - panel.length).abs()
+                {
+                    (edges[0], edges[1])
+                } else {
+                    (edges[1], edges[0])
+                };
+                dimension_line(
+                    painter,
+                    points[length_edge.0],
+                    points[length_edge.1],
+                    centre,
+                    16.0,
+                    &format!("L {:.0} mm", panel.length),
+                    dimension,
+                    dimension_text,
+                    &tokens,
+                    viewport,
+                );
+                dimension_line(
+                    painter,
+                    points[width_edge.0],
+                    points[width_edge.1],
+                    centre,
+                    30.0,
+                    &format!("W {:.0} mm", panel.width),
+                    dimension,
+                    dimension_text,
+                    &tokens,
+                    viewport,
+                );
+                badge_rect = Some(bounds);
+            }
+        }
+    }
+    if badge_rect.is_none() {
+        badge_rect = paint_bbox_annotations(
+            painter,
+            panel,
+            camera,
+            viewport,
+            size,
+            dimension,
+            dimension_text,
+            &tokens,
+        );
+    }
+
+    if root.state.selected == Some(index) {
+        let Some(rect) = badge_rect else {
+            return;
+        };
+        let label = if root.state.selection_count() > 1 {
+            format!("{} panels", root.state.selection_count())
+        } else {
+            panel
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("Panel {}", index + 1))
+        };
+        selection_badge(painter, rect, &label, &tokens, viewport);
+    }
+}
+
+/// The panel's large face nearest the camera: its four world corners and the
+/// two world directions (length and width) that span it.
+struct PanelFace {
+    corners: [Vec3; 4],
+}
+
+/// Builds the large face of `panel` that faces the camera. The face spans the
+/// length and width axes; its normal is the thickness axis.
+fn panel_face(panel: &Panel, camera: &Camera) -> Option<PanelFace> {
+    let length_axis = panel.axis_for_length();
+    let width_axis = panel.axis_for_width();
+    let thickness_axis = match (length_axis, width_axis) {
+        (Axis::X, Axis::Y) | (Axis::Y, Axis::X) => Axis::Z,
+        (Axis::X, Axis::Z) | (Axis::Z, Axis::X) => Axis::Y,
+        _ => Axis::X,
+    };
+    let half_l = axis_unit(length_axis) * (panel.length * 0.5);
+    let half_w = axis_unit(width_axis) * (panel.width * 0.5);
+    let side = if camera.position().component(thickness_axis.index())
+        >= panel.position.component(thickness_axis.index())
+    {
+        1.0
+    } else {
+        -1.0
+    };
+    let normal = axis_unit(thickness_axis) * (panel.thickness * 0.5 * side);
+    let centre = panel.position + normal;
+    Some(PanelFace {
+        corners: [
+            centre + half_l + half_w,
+            centre + half_l - half_w,
+            centre - half_l - half_w,
+            centre - half_l + half_w,
+        ],
+    })
+}
+
+fn axis_unit(axis: Axis) -> Vec3 {
+    match axis {
+        Axis::X => Vec3::new(1.0, 0.0, 0.0),
+        Axis::Y => Vec3::new(0.0, 1.0, 0.0),
+        Axis::Z => Vec3::new(0.0, 0.0, 1.0),
+    }
+}
+
+fn project_face(
+    camera: &Camera,
+    corners: &[Vec3; 4],
+    viewport: Rect,
+    size: (f64, f64),
+) -> Option<[Pos2; 4]> {
+    let mut points = [Pos2::ZERO; 4];
+    for (slot, corner) in points.iter_mut().zip(corners) {
+        let (x, y) = camera.project(*corner, size)?;
+        *slot = viewport.min + egui::vec2(x as f32, y as f32);
+    }
+    Some(points)
+}
+
+fn polygon_area(points: &[Pos2; 4]) -> f32 {
+    let mut area = 0.0;
+    for index in 0..4 {
+        let a = points[index];
+        let b = points[(index + 1) % 4];
+        area += a.x * b.y - b.x * a.y;
+    }
+    (area * 0.5).abs()
+}
+
+fn bounds_of(points: &[Pos2; 4]) -> Rect {
+    let mut rect = Rect::NOTHING;
+    for point in points {
+        rect = rect.union(Rect::from_min_max(*point, *point));
+    }
+    rect
+}
+
+/// An offset linear dimension: extension lines, the dimension line with
+/// architectural ticks, and a mono label chip at its midpoint.
+#[allow(clippy::too_many_arguments)]
+fn dimension_line(
+    painter: &egui::Painter,
+    from: Pos2,
+    to: Pos2,
+    face_centre: Pos2,
+    offset: f32,
+    text: &str,
+    colour: Color32,
+    text_colour: Color32,
+    tokens: &Tokens,
+    viewport: Rect,
+) {
+    let direction = to - from;
+    if direction.length() < 1.0 {
+        return;
+    }
+    let direction = direction.normalized();
+    let mut normal = Vec2::new(-direction.y, direction.x);
+    let midpoint = from + (to - from) * 0.5;
+    if normal.dot(midpoint - face_centre) < 0.0 {
+        normal = -normal;
+    }
+    let start = from + normal * offset;
+    let end = to + normal * offset;
+    let extension = normal * 4.0;
+    painter.line_segment(
+        [from, start + extension],
+        Stroke::new(1.0_f32, colour.gamma_multiply(0.7)),
+    );
+    painter.line_segment(
+        [to, end + extension],
+        Stroke::new(1.0_f32, colour.gamma_multiply(0.7)),
+    );
+    painter.line_segment([start, end], Stroke::new(1.0_f32, colour));
+    let tick = (direction + normal * 0.8).normalized() * 4.0;
+    painter.line_segment([start - tick, start + tick], Stroke::new(1.0_f32, colour));
+    painter.line_segment([end - tick, end + tick], Stroke::new(1.0_f32, colour));
+    let centre = start + (end - start) * 0.5 + normal * 7.0;
+    chip(painter, centre, text, tokens, text_colour, viewport);
+}
+
+/// The fallback: a dashed screen-space bounding box with W/L chips.
+#[allow(clippy::too_many_arguments)]
+fn paint_bbox_annotations(
+    painter: &egui::Painter,
+    panel: &Panel,
+    camera: &Camera,
+    viewport: Rect,
+    size: (f64, f64),
+    dimension: Color32,
+    dimension_text: Color32,
+    tokens: &Tokens,
+) -> Option<Rect> {
+    let aabb = panel.aabb();
+    let corners = [
+        Vec3::new(aabb.min.x, aabb.min.y, aabb.min.z),
+        Vec3::new(aabb.max.x, aabb.min.y, aabb.min.z),
+        Vec3::new(aabb.min.x, aabb.max.y, aabb.min.z),
+        Vec3::new(aabb.max.x, aabb.max.y, aabb.min.z),
+        Vec3::new(aabb.min.x, aabb.min.y, aabb.max.z),
+        Vec3::new(aabb.max.x, aabb.min.y, aabb.max.z),
+        Vec3::new(aabb.min.x, aabb.max.y, aabb.max.z),
+        Vec3::new(aabb.max.x, aabb.max.y, aabb.max.z),
+    ];
+    let mut min = Pos2::new(f32::MAX, f32::MAX);
+    let mut max = Pos2::new(f32::MIN, f32::MIN);
+    for corner in corners {
+        let (x, y) = camera.project(corner, size)?;
+        let point = viewport.min + egui::vec2(x as f32, y as f32);
+        min = min.min(point);
+        max = max.max(point);
+    }
+    if max.x - min.x < 6.0 || max.y - min.y < 6.0 {
+        return None;
+    }
+    let rect = Rect::from_min_max(min, max).expand(6.0);
+    dashed_rect(painter, rect, dimension);
+    chip(
+        painter,
+        egui::pos2(rect.center().x, rect.top() - 12.0),
+        &format!("W {:.0} mm", panel.width),
+        tokens,
+        dimension_text,
+        viewport,
+    );
+    chip(
+        painter,
+        egui::pos2(rect.left() - 34.0, rect.center().y),
+        &format!("L {:.0} mm", panel.length),
+        tokens,
+        dimension_text,
+        viewport,
+    );
+    Some(rect)
+}
+
+/// A dashed rectangle: the panel's screen-space bounding box.
+fn dashed_rect(painter: &egui::Painter, rect: Rect, colour: Color32) {
+    for (from, to) in [
+        (rect.left_top(), rect.right_top()),
+        (rect.right_top(), rect.right_bottom()),
+        (rect.right_bottom(), rect.left_bottom()),
+        (rect.left_bottom(), rect.left_top()),
+    ] {
+        dashed_line(painter, from, to, colour);
+    }
+}
+
+fn dashed_line(painter: &egui::Painter, from: Pos2, to: Pos2, colour: Color32) {
+    let delta = to - from;
+    let length = delta.length();
+    if length < 1.0 {
+        return;
+    }
+    let direction = delta / length;
+    let dash = 4.0;
+    let gap = 3.0;
+    let mut offset = 0.0;
+    while offset < length {
+        let end = (offset + dash).min(length);
+        painter.line_segment(
+            [from + direction * offset, from + direction * end],
+            Stroke::new(1.0_f32, colour),
+        );
+        offset += dash + gap;
+    }
+}
+
+/// A mono label on a field chip, clamped into the viewport.
+fn chip(
+    painter: &egui::Painter,
+    centre: Pos2,
+    text: &str,
+    tokens: &Tokens,
+    colour: Color32,
+    viewport: Rect,
+) -> Rect {
+    let font = FontId::monospace(tokens.font_micro);
+    let galley = painter.layout_no_wrap(text.to_owned(), font, colour);
+    let size = galley.size() + Vec2::new(tokens.space_2, tokens.space_1);
+    let rect = clamp_rect(Rect::from_center_size(centre, size), viewport);
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(3),
+        crate::ui_kit::rgb(tokens.field),
+    );
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(3),
+        Stroke::new(1.0_f32, crate::ui_kit::rgb(tokens.border)),
+        StrokeKind::Inside,
+    );
+    painter.galley(
+        rect.min + Vec2::new(tokens.space_1, tokens.space_1 * 0.5),
+        galley,
+        colour,
+    );
+    rect
+}
+
+/// The blue badge with the selected entity's name.
+fn selection_badge(
+    painter: &egui::Painter,
+    panel: Rect,
+    text: &str,
+    tokens: &Tokens,
+    viewport: Rect,
+) {
+    let font = FontId::monospace(tokens.font_small);
+    let galley =
+        painter.layout_no_wrap(text.to_owned(), font, crate::ui_kit::rgb(tokens.on_accent));
+    let size = galley.size() + Vec2::new(tokens.space_2, tokens.space_1);
+    let top = panel.top() + 6.0;
+    let left = panel.right() - size.x - 6.0;
+    let rect = clamp_rect(Rect::from_min_size(egui::pos2(left, top), size), viewport);
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(3),
+        crate::ui_kit::rgb(tokens.accent_deep),
+    );
+    painter.galley(
+        rect.min + Vec2::new(tokens.space_1, tokens.space_1 * 0.5),
+        galley,
+        crate::ui_kit::rgb(tokens.on_accent),
+    );
+}
+
+fn clamp_rect(rect: Rect, viewport: Rect) -> Rect {
+    let margin = 4.0;
+    let mut rect = rect;
+    if rect.left() < viewport.left() + margin {
+        rect = rect.translate(Vec2::new(viewport.left() + margin - rect.left(), 0.0));
+    }
+    if rect.right() > viewport.right() - margin {
+        rect = rect.translate(Vec2::new(viewport.right() - margin - rect.right(), 0.0));
+    }
+    if rect.top() < viewport.top() + margin {
+        rect = rect.translate(Vec2::new(0.0, viewport.top() + margin - rect.top()));
+    }
+    if rect.bottom() > viewport.bottom() - margin {
+        rect = rect.translate(Vec2::new(0.0, viewport.bottom() - margin - rect.bottom()));
+    }
+    rect
+}
+
+/// The orientation gizmo under the heads-up card: world axes projected through
+/// the camera, plus a home mark. Visual only for now; reset lives in the View
+/// commands.
+fn paint_gizmo(
+    painter: &egui::Painter,
+    root: &RootView,
+    camera: &Camera,
+    viewport: Rect,
+    size: (f64, f64),
+    heads_up: Rect,
+) {
+    let tokens = Tokens::get();
+    let diameter = 72.0;
+    let centre = if heads_up != Rect::ZERO {
+        egui::pos2(
+            heads_up.right() - diameter / 2.0 - tokens.space_1,
+            heads_up.bottom() + tokens.space_2 + diameter / 2.0,
+        )
+    } else {
+        egui::pos2(
+            viewport.right() - diameter / 2.0 - tokens.space_3,
+            viewport.bottom() - tokens.status_h - diameter / 2.0 - tokens.space_3,
+        )
+    };
+    let circle = Rect::from_center_size(centre, Vec2::splat(diameter));
+    if circle.left() < viewport.left()
+        || circle.right() > viewport.right()
+        || circle.top() < viewport.top()
+        || circle.bottom() > viewport.bottom()
+    {
+        return;
+    }
+    painter.circle_filled(centre, diameter / 2.0, crate::ui_kit::rgb(tokens.surface));
+    painter.circle_stroke(
+        centre,
+        diameter / 2.0,
+        Stroke::new(1.0_f32, crate::ui_kit::rgb(tokens.border)),
+    );
+
+    // A small home mark in the corner.
+    let home = centre + Vec2::new(-diameter / 2.0 + 14.0, -diameter / 2.0 + 14.0);
+    let home_colour = crate::ui_kit::rgb(tokens.ink_muted);
+    for (from, to) in [
+        (home + Vec2::new(-4.0, 0.0), home + Vec2::new(0.0, -4.0)),
+        (home + Vec2::new(0.0, -4.0), home + Vec2::new(4.0, 0.0)),
+        (home + Vec2::new(-3.0, -1.0), home + Vec2::new(-3.0, 3.0)),
+        (home + Vec2::new(3.0, -1.0), home + Vec2::new(3.0, 3.0)),
+        (home + Vec2::new(-4.0, 3.0), home + Vec2::new(4.0, 3.0)),
+    ] {
+        painter.line_segment([from, to], Stroke::new(1.0_f32, home_colour));
+    }
+
+    let palette = Theme::current().scene();
+    let room = root.state.engine.project().room;
+    let origin = room.bounds().center();
+    let project = |point: Vec3| camera.project(point, size);
+    let projected = project(origin).map(|(x, y)| Vec2::new(x as f32, y as f32));
+    let fallback = [
+        Vec2::new(16.0, 6.0),
+        Vec2::new(-14.0, 8.0),
+        Vec2::new(0.0, -20.0),
+    ];
+    let axes = [
+        (Vec3::new(1000.0, 0.0, 0.0), palette.axis_x, "X"),
+        (Vec3::new(0.0, 1000.0, 0.0), palette.axis_y, "Y"),
+        (Vec3::new(0.0, 0.0, 1000.0), palette.axis_z, "Z"),
+    ];
+    for (index, (direction, colour, label)) in axes.iter().enumerate() {
+        let vector = projected
+            .and_then(|base| {
+                project(origin + *direction).map(|(x, y)| Vec2::new(x as f32, y as f32) - base)
+            })
+            .filter(|vector| vector.length() > 0.1)
+            .map(|vector| vector.normalized() * 22.0)
+            .unwrap_or(fallback[index]);
+        let end = centre + vector;
+        let colour = scene_color(colour);
+        painter.line_segment([centre + vector * 0.25, end], Stroke::new(2.0_f32, colour));
+        painter.circle_filled(end, 2.5, colour);
+        painter.text(
+            end + vector.normalized() * 8.0,
+            Align2::CENTER_CENTER,
+            *label,
+            FontId::monospace(8.0),
+            colour,
+        );
+    }
+    painter.circle_filled(centre, 1.8, crate::ui_kit::rgb(tokens.ink_muted));
 }
 
 /// Converts an `[f32; 4]` RGBA scene colour into an egui colour.

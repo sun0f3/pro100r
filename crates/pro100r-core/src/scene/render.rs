@@ -14,7 +14,7 @@ use crate::scene::geometry::{
 };
 use crate::scene::options::SceneOptions;
 use crate::scene::pick::{active_surfaces, painted_surfaces};
-use crate::theme::{scene, Tokens};
+use crate::theme::Tokens;
 
 /// A coloured quad, wound counter-clockwise seen from its front.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,6 +107,7 @@ impl RenderScene {
         options: &SceneOptions,
     ) -> RenderScene {
         let room_bounds = project.room.bounds();
+        let palette = &options.palette;
         // The working set stays the three far surfaces; the painted set follows
         // the eye: a face is drawn only when we see its inside (ADR-0002).
         let working = active_surfaces(options.view, camera);
@@ -117,14 +118,14 @@ impl RenderScene {
         for surface in &surfaces {
             room.push(Quad {
                 corners: surface_quad(*surface, &room_bounds),
-                color: rgba(scene::ROOM),
+                color: rgba(palette.room),
             });
             for (from, to) in surface_grid(*surface, &room_bounds) {
-                lines.push(line(from, to, scene::GRID, 1.0, EdgeKind::Grid));
+                lines.push(line(from, to, palette.grid, 1.0, EdgeKind::Grid));
             }
         }
 
-        for axis in axis_triad(&project.room, &working) {
+        for axis in axis_triad(&project.room, &working, palette) {
             lines.push(line(
                 axis.from,
                 axis.to,
@@ -161,18 +162,18 @@ impl RenderScene {
             });
 
             let (edge_color, edge_width, edge_kind) = if selected {
-                (scene::SELECTION_EDGE, 3.0, EdgeKind::Selection)
+                (palette.selection_edge, 3.0, EdgeKind::Selection)
             } else if hovered {
-                (scene::HOVER, 2.0, EdgeKind::Hover)
+                (palette.hover, 2.0, EdgeKind::Hover)
             } else {
-                (scene::EDGE, 1.0, EdgeKind::Body)
+                (palette.edge, 1.0, EdgeKind::Body)
             };
             for (from, to) in visible_box_edges(&aabb, camera, options.xray) {
                 lines.push(line(from, to, edge_color, edge_width, edge_kind));
             }
             if conflicting {
                 for (from, to) in visible_box_edges(&aabb, camera, options.xray) {
-                    lines.push(line(from, to, scene::CONFLICT, 2.0, EdgeKind::Conflict));
+                    lines.push(line(from, to, palette.conflict, 2.0, EdgeKind::Conflict));
                 }
                 // The selected conflicting panel also shows the translucent
                 // red conflict region.
@@ -181,7 +182,7 @@ impl RenderScene {
                         for corners in box_face_quads(&region) {
                             decals.push(Quad {
                                 corners,
-                                color: rgba(scene::CONFLICT_VOLUME),
+                                color: rgba(palette.conflict_volume),
                             });
                         }
                     }
@@ -211,9 +212,9 @@ impl RenderScene {
                 group_aabb = union(&group_aabb, &project.panels[*index].aabb());
             }
             let (color, width) = if selected {
-                (scene::GROUP_EDGE, 2.0)
+                (palette.group_edge, 2.0)
             } else {
-                (scene::GROUP_EDGE_HOVER, 1.5)
+                (palette.group_edge_hover, 1.5)
             };
             for (from, to) in visible_box_edges(&group_aabb, camera, options.xray) {
                 lines.push(line(from, to, color, width, EdgeKind::Group));
@@ -227,7 +228,7 @@ impl RenderScene {
                         if let Some(corners) = shadow_quad(panel, *surface, &room_bounds) {
                             decals.push(Quad {
                                 corners,
-                                color: rgba(scene::SHADOW),
+                                color: rgba(palette.shadow),
                             });
                         }
                     }
@@ -243,8 +244,8 @@ impl RenderScene {
             .filter(|patch| options.contacts.shows(patch, &options.selection))
             .map(|patch| ContactDraw {
                 corners: patch.corners(),
-                fill: rgba(scene::CONTACT),
-                rim: rgba(scene::CONTACT_RIM),
+                fill: rgba(palette.contact),
+                rim: rgba(palette.contact_rim),
                 rim_width: 2.0,
             })
             .collect();
@@ -258,7 +259,7 @@ impl RenderScene {
             bounds,
             camera: *camera,
             background: space_color(),
-            selection: scene::SELECTION,
+            selection: palette.selection,
         }
     }
 }
@@ -366,6 +367,7 @@ mod tests {
     use super::*;
     use crate::document::{Group, GroupId, Orientation, Panel, Room};
     use crate::scene::contact::ContactMode;
+    use crate::theme::SceneTokens;
 
     fn project() -> Project {
         let mut project = Project::new("GPU", Room::new(4000.0, 3000.0, 2500.0).unwrap());
@@ -523,7 +525,7 @@ mod tests {
         let plain = rendered(&project, &SceneOptions::new(View::Perspective));
         assert_eq!(selected.panels[0].color, plain.panels[0].color);
         assert_eq!(selected.panels[0].flags & 1, 1);
-        assert_eq!(selected.selection, scene::SELECTION);
+        assert_eq!(selected.selection, SceneTokens::DARK.selection);
         assert!(selected
             .lines
             .iter()
@@ -555,7 +557,7 @@ mod tests {
         let volume = scene
             .decals
             .iter()
-            .filter(|quad| quad.color == rgba(scene::CONFLICT_VOLUME))
+            .filter(|quad| quad.color == rgba(SceneTokens::DARK.conflict_volume))
             .count();
         assert_eq!(volume, 6, "the conflict region is a translucent box");
     }
@@ -633,7 +635,7 @@ mod tests {
         all.contacts = ContactMode::All;
         let scene = rendered(&project, &all);
         assert_eq!(scene.contacts.len(), 1);
-        assert_eq!(scene.contacts[0].fill, rgba(scene::CONTACT));
+        assert_eq!(scene.contacts[0].fill, rgba(SceneTokens::DARK.contact));
 
         assert!(
             rendered(&project, &SceneOptions::new(View::Perspective))
@@ -678,7 +680,7 @@ mod tests {
         assert!(
             box_lines
                 .iter()
-                .all(|line| line.color == rgba(scene::GROUP_EDGE)),
+                .all(|line| line.color == rgba(SceneTokens::DARK.group_edge)),
             "the selected box uses the strong group colour"
         );
     }
@@ -707,6 +709,6 @@ mod tests {
         assert!(!box_lines.is_empty());
         assert!(box_lines
             .iter()
-            .all(|line| line.color == rgba(scene::GROUP_EDGE_HOVER)));
+            .all(|line| line.color == rgba(SceneTokens::DARK.group_edge_hover)));
     }
 }

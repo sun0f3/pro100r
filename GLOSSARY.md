@@ -121,6 +121,22 @@ camera-facing face. Dragging a handle moves that one side to the pointer while t
 opposite side stays fixed, so a handle resizes exactly one dimension. A locked
 dimension has no handles. The decision is recorded in ADR-0008.
 
+## Panel gesture
+
+A pointer interaction that edits the selection: dragging a Panel to move it,
+dragging a Resize handle, or dragging a Group box handle to stretch the group. A
+gesture starts on the primary button and resolves every frame from the anchors —
+the panels and the hit point captured at its start — instead of compounding the
+previous frame. A gesture is **one undo step**: it
+previews its live state every frame and records its net effect when it ends. A
+right-click during a move drag is the clone gesture, in two phases stored inside
+the drag: the **first** click forks — a copy stays under the cursor and keeps the
+drag, while the Panels the drag started on go back to their start positions — and
+**later** clicks stamp standalone copies where the Panel in hand is, so one drag
+can leave many Panels, again without a context menu. During any other panel
+gesture a right-click cancels it, and a right-click with no gesture in flight
+opens the context menu. The decision is recorded in ADR-0013.
+
 ## Keyboard nudge
 
 A one-key move of the selected Panel in the **window's** direction. The

@@ -3,12 +3,16 @@
 
 use crate::document::View;
 use crate::scene::contact::ContactMode;
+use crate::theme::{SceneTokens, Theme};
 
 /// What the scene should show beyond the document itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneOptions {
     /// Which standard view is active. Decides the room surfaces on screen.
     pub view: View,
+    /// The colours of the active theme. Presentation-only; taken from the
+    /// installed theme by [`SceneOptions::new`].
+    pub palette: SceneTokens,
     /// Every selected panel. The last entry is the primary selection, which
     /// owns the resize handles.
     pub selection: Vec<usize>,
@@ -33,6 +37,7 @@ impl SceneOptions {
     pub fn new(view: View) -> Self {
         Self {
             view,
+            palette: Theme::current().scene(),
             selection: Vec::new(),
             hover: None,
             shadows: false,

@@ -5,12 +5,12 @@
 //! themselves: a new look is a change here, not in every component.
 
 use egui::{
-    Align2, Button, CornerRadius, FontId, Response, RichText, Sense, Shape, Stroke, TextEdit, Ui,
-    Vec2,
+    Align2, Button, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Shape, Stroke,
+    TextEdit, Ui, Vec2,
 };
 use pro100r_core::theme::Tokens;
 
-use super::{accent, ink, ink_muted, registry, rgb};
+use super::{accent, ink, ink_dim, ink_muted, registry, rgb};
 
 /// A text button. `active` paints the toggled state, `enabled` dims it.
 pub fn button(ui: &mut Ui, id: &str, label: &str, enabled: bool, active: bool) -> Response {
@@ -30,6 +30,150 @@ pub fn button(ui: &mut Ui, id: &str, label: &str, enabled: bool, active: bool) -
     response
 }
 
+/// The width of `label` in `font`, for exact-size bar and tab widgets.
+fn text_width(ui: &Ui, label: &str, font: &FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+        .size()
+        .x
+}
+
+/// A borderless bar button: the menu bar's labels, and other chrome that
+/// should read as text until hovered.
+pub fn bar_button(ui: &mut Ui, id: &str, label: &str, enabled: bool, active: bool) -> Response {
+    let t = Tokens::get();
+    let font = FontId::proportional(t.font_body);
+    let width = text_width(ui, label, &font) + t.space_2 * 2.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, t.control_h), sense);
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(t.radius_sm as u8);
+        if active {
+            ui.painter().rect_filled(rect, radius, rgb(t.active));
+        } else if enabled && response.hovered() {
+            ui.painter().rect_filled(rect, radius, rgb(t.raised));
+        }
+        let colour = if !enabled {
+            ink_muted()
+        } else if active || response.hovered() {
+            ink()
+        } else {
+            ink_muted()
+        };
+        ui.painter()
+            .text(rect.center(), Align2::CENTER_CENTER, label, font, colour);
+    }
+    registry::publish(id, rect);
+    response
+}
+
+/// A CommandManager tab: flat until active; the active tab is a surface card
+/// with a 2 px accent top edge.
+pub fn tab(ui: &mut Ui, id: &str, label: &str, active: bool) -> Response {
+    let t = Tokens::get();
+    let font = FontId::proportional(t.font_label);
+    let width = text_width(ui, label, &font) + t.space_3 * 2.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, t.ribbon_tab_h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if active {
+            let radius = CornerRadius {
+                nw: t.radius_sm as u8,
+                ne: t.radius_sm as u8,
+                sw: 0,
+                se: 0,
+            };
+            ui.painter().rect_filled(rect, radius, rgb(t.surface));
+            let edge = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0));
+            ui.painter().rect_filled(edge, CornerRadius::ZERO, accent());
+        } else if response.hovered() {
+            let radius = CornerRadius {
+                nw: t.radius_sm as u8,
+                ne: t.radius_sm as u8,
+                sw: 0,
+                se: 0,
+            };
+            ui.painter().rect_filled(rect, radius, rgb(t.raised));
+        }
+        let colour = if active || response.hovered() {
+            ink()
+        } else {
+            ink_muted()
+        };
+        ui.painter()
+            .text(rect.center(), Align2::CENTER_CENTER, label, font, colour);
+    }
+    registry::publish(id, rect);
+    response
+}
+
+/// A ribbon command: a quiet text tile that only shows its fill on hover and
+/// when toggled on.
+pub fn tool_button(ui: &mut Ui, id: &str, label: &str, enabled: bool, active: bool) -> Response {
+    let t = Tokens::get();
+    let font = FontId::proportional(t.font_label);
+    let width = (text_width(ui, label, &font) + t.space_2 * 2.0).max(44.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, t.control_h), sense);
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(t.radius_sm as u8);
+        if active {
+            ui.painter().rect_filled(rect, radius, rgb(t.active));
+        } else if enabled && response.hovered() {
+            ui.painter().rect_filled(rect, radius, rgb(t.raised));
+        }
+        let colour = if !enabled {
+            ink_muted()
+        } else if active {
+            rgb(t.highlight)
+        } else if response.hovered() {
+            ink()
+        } else {
+            ink_dim()
+        };
+        ui.painter()
+            .text(rect.center(), Align2::CENTER_CENTER, label, font, colour);
+    }
+    registry::publish(id, rect);
+    response
+}
+
+/// A segment of a segmented control: the heads-up view switcher, projection
+/// groups. The active segment is the one filled control.
+pub fn segment(ui: &mut Ui, id: &str, label: &str, active: bool) -> Response {
+    let t = Tokens::get();
+    let font = FontId::proportional(t.font_small);
+    let width = (text_width(ui, label, &font) + t.space_2 * 2.0).max(36.0);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, t.control_h - 2.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(t.radius_sm as u8);
+        if active {
+            ui.painter().rect_filled(rect, radius, rgb(t.accent_deep));
+        } else if response.hovered() {
+            ui.painter().rect_filled(rect, radius, rgb(t.raised));
+        }
+        let colour = if active {
+            rgb(t.on_accent)
+        } else if response.hovered() {
+            ink()
+        } else {
+            ink_muted()
+        };
+        ui.painter()
+            .text(rect.center(), Align2::CENTER_CENTER, label, font, colour);
+    }
+    registry::publish(id, rect);
+    response
+}
+
 /// A one-line text field bound to `buffer`.
 pub fn text_field(
     ui: &mut Ui,
@@ -38,14 +182,169 @@ pub fn text_field(
     enabled: bool,
     width: f32,
 ) -> Response {
+    let font = FontId::proportional(Tokens::get().font_body);
+    text_field_impl(ui, id, buffer, enabled, width, "", font)
+}
+
+/// A one-line text field with placeholder text.
+pub fn text_field_hint(
+    ui: &mut Ui,
+    id: &str,
+    buffer: &mut String,
+    enabled: bool,
+    width: f32,
+    hint: &str,
+) -> Response {
+    let font = FontId::proportional(Tokens::get().font_body);
+    text_field_impl(ui, id, buffer, enabled, width, hint, font)
+}
+
+/// A technical text field: dimensions and coordinates in monospace.
+pub fn text_field_mono(
+    ui: &mut Ui,
+    id: &str,
+    buffer: &mut String,
+    enabled: bool,
+    width: f32,
+) -> Response {
+    let font = FontId::monospace(Tokens::get().font_body);
+    text_field_impl(ui, id, buffer, enabled, width, "", font)
+}
+
+fn text_field_impl(
+    ui: &mut Ui,
+    id: &str,
+    buffer: &mut String,
+    enabled: bool,
+    width: f32,
+    hint: &str,
+    font: FontId,
+) -> Response {
     let t = Tokens::get();
     let widget = TextEdit::singleline(buffer)
         .id_salt(id)
         .desired_width(width)
-        .font(FontId::proportional(t.font_body))
+        .hint_text(hint)
+        .font(font)
         .margin(Vec2::new(t.space_1, t.space_1));
     let response = ui.add_enabled(enabled, widget);
+    if ui.is_rect_visible(response.rect) {
+        let stroke = if response.has_focus() {
+            accent()
+        } else {
+            rgb(t.border)
+        };
+        ui.painter().rect_stroke(
+            response.rect,
+            CornerRadius::same(t.radius_sm as u8),
+            Stroke::new(1.0_f32, stroke),
+            egui::StrokeKind::Inside,
+        );
+    }
     registry::publish(id, response.rect);
+    response
+}
+
+/// The full-width header strip of a Docker.
+pub fn panel_header(ui: &mut Ui, id: &str, title: &str) -> Rect {
+    let t = Tokens::get();
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), t.docker_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(t.radius_sm as u8), rgb(t.raised));
+        ui.painter().text(
+            rect.left_center() + Vec2::new(t.space_2, 0.0),
+            Align2::LEFT_CENTER,
+            title.to_uppercase(),
+            FontId::proportional(t.font_micro),
+            ink_muted(),
+        );
+    }
+    registry::publish(id, rect);
+    rect
+}
+
+/// A 1 px horizontal hairline across the available width.
+pub fn hairline(ui: &mut Ui) {
+    let t = Tokens::get();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0_f32, rgb(t.border)),
+    );
+}
+
+/// An uppercase micro label above a card or a group of fields.
+pub fn section_label(ui: &mut Ui, label: &str) {
+    let t = Tokens::get();
+    ui.label(
+        RichText::new(label.to_uppercase())
+            .color(ink_muted())
+            .size(t.font_micro),
+    );
+}
+
+/// The primary action of a dialog: the one filled control.
+pub fn primary_button(ui: &mut Ui, id: &str, label: &str, enabled: bool) -> Response {
+    primary_button_sized(ui, id, label, enabled, 0.0)
+}
+
+/// A primary action with a minimum width, for a rail's full-width button.
+pub fn primary_button_sized(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    enabled: bool,
+    width: f32,
+) -> Response {
+    let t = Tokens::get();
+    let widget = Button::new(
+        RichText::new(label)
+            .color(rgb(t.on_accent))
+            .size(t.font_label),
+    )
+    .fill(rgb(t.accent_deep))
+    .corner_radius(CornerRadius::same(t.radius_sm as u8))
+    .min_size(Vec2::new(width, t.control_h + 6.0));
+    let response = ui.add_enabled(enabled, widget);
+    registry::publish(id, response.rect);
+    response
+}
+
+/// A lock toggle drawn from lines, not an emoji. `locked` paints the shackle
+/// closed in the lock colour; unlocked shows an open, muted shackle.
+pub fn lock_toggle(ui: &mut Ui, id: &str, locked: bool) -> Response {
+    let t = Tokens::get();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(t.control_h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(t.radius_sm as u8);
+        if response.hovered() {
+            ui.painter().rect_filled(rect, radius, rgb(t.raised));
+        }
+        let colour = if locked { rgb(t.lock) } else { ink_muted() };
+        let centre = rect.center();
+        let body = Rect::from_center_size(centre + Vec2::new(0.0, 2.0), Vec2::new(10.0, 8.0));
+        ui.painter().rect_stroke(
+            body,
+            CornerRadius::same(2),
+            Stroke::new(1.3_f32, colour),
+            egui::StrokeKind::Inside,
+        );
+        let arch_radius = 3.5;
+        let arch = centre + Vec2::new(0.0, -2.0);
+        let mut points = Vec::with_capacity(9);
+        for step in 0..=8 {
+            let angle = std::f32::consts::PI * (step as f32 / 8.0);
+            points.push(arch + Vec2::new(-arch_radius * angle.cos(), -arch_radius * angle.sin()));
+        }
+        ui.painter()
+            .add(Shape::line(points, Stroke::new(1.3_f32, colour)));
+        ui.painter()
+            .circle_filled(centre + Vec2::new(0.0, 2.0), 1.2, colour);
+    }
+    registry::publish(id, rect);
     response
 }
 
@@ -149,7 +448,11 @@ pub fn muted(ui: &mut Ui, label: &str) {
 /// The caption under a ribbon group.
 pub fn group_label(ui: &mut Ui, label: &str) {
     let t = Tokens::get();
-    ui.label(RichText::new(label).color(ink_muted()).size(t.font_micro));
+    ui.label(
+        RichText::new(label.to_uppercase())
+            .color(ink_muted())
+            .size(t.font_micro),
+    );
 }
 
 /// A vertical rule between ribbon groups.
@@ -249,30 +552,75 @@ pub fn disclosure(ui: &mut Ui, id: &str, expanded: bool) -> Response {
     response
 }
 
+/// The kind glyph at the start of a design-tree row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeGlyph {
+    Panel,
+    Group,
+}
+
 /// A full-width row of the design tree. `active` paints the selection,
 /// `muted` dims a temporarily hidden panel's name.
-pub fn tree_row(ui: &mut Ui, id: &str, label: &str, active: bool, muted: bool) -> Response {
+pub fn tree_row(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    active: bool,
+    muted: bool,
+    glyph: TreeGlyph,
+) -> Response {
     let t = Tokens::get();
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), t.control_h - t.space_1),
-        Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), t.control_h), Sense::click());
     if ui.is_rect_visible(rect) {
         let radius = CornerRadius::same(t.radius_sm as u8);
         if active {
-            ui.painter().rect_filled(rect, radius, rgb(t.active));
+            ui.painter().rect_filled(rect, radius, rgb(t.accent_soft));
+            let edge =
+                Color32::from_rgba_unmultiplied(accent().r(), accent().g(), accent().b(), 90);
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0_f32, edge),
+                egui::StrokeKind::Inside,
+            );
         } else if response.hovered() {
             ui.painter().rect_filled(rect, radius, rgb(t.raised));
+        }
+        let glyph_colour = if muted {
+            ink_muted()
+        } else if glyph == TreeGlyph::Group {
+            accent()
+        } else {
+            rgb(t.warning)
+        };
+        let glyph_centre = rect.left_center() + Vec2::new(t.space_1 + 5.0, 0.0);
+        match glyph {
+            TreeGlyph::Panel => {
+                ui.painter().rect_filled(
+                    Rect::from_center_size(glyph_centre, Vec2::new(10.0, 4.0)),
+                    CornerRadius::same(1),
+                    glyph_colour,
+                );
+            }
+            TreeGlyph::Group => {
+                ui.painter().rect_stroke(
+                    Rect::from_center_size(glyph_centre, Vec2::splat(9.0)),
+                    CornerRadius::same(2),
+                    Stroke::new(1.4_f32, glyph_colour),
+                    egui::StrokeKind::Inside,
+                );
+            }
         }
         let colour = if muted {
             ink_muted()
         } else if active {
-            rgb(t.highlight)
-        } else {
             ink()
+        } else {
+            ink_dim()
         };
         ui.painter().text(
-            rect.left_center() + Vec2::new(t.space_1, 0.0),
+            rect.left_center() + Vec2::new(t.space_1 + 15.0, 0.0),
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(t.font_label),

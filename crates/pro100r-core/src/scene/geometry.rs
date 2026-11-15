@@ -7,9 +7,9 @@ use crate::document::{Panel, Project, Room};
 use crate::geometry::{Aabb, Vec3};
 use crate::scene::camera::Camera;
 use crate::scene::pick::ActiveSurface;
-use crate::theme::scene;
+use crate::theme::SceneTokens;
 
-const GRID_STEP: f64 = 500.0; // room grid, 500 mm
+const GRID_STEP: f64 = super::GRID_STEP_MM;
 const AXIS_LENGTH_FRACTION: f64 = 0.4;
 
 /// One axis of the world triad, ready to become a scene line.
@@ -147,7 +147,11 @@ pub(crate) fn conflict_region(
 /// of the room: X red, Y green, Z blue. The corner is the common corner of
 /// the visible surfaces, and each axis runs from it along that surface's
 /// inward normal. Its length scales with the smallest room dimension.
-pub(crate) fn axis_triad(room: &Room, surfaces: &[ActiveSurface]) -> [AxisLine; 3] {
+pub(crate) fn axis_triad(
+    room: &Room,
+    surfaces: &[ActiveSurface],
+    palette: &SceneTokens,
+) -> [AxisLine; 3] {
     let bounds = room.bounds();
     let mut corner = Vec3::ZERO;
     let mut directions = [Vec3::new(1.0, 1.0, 1.0); 3];
@@ -171,9 +175,9 @@ pub(crate) fn axis_triad(room: &Room, surfaces: &[ActiveSurface]) -> [AxisLine; 
         width: 1.0,
     };
     [
-        line(directions[0], scene::AXIS_X),
-        line(directions[1], scene::AXIS_Y),
-        line(directions[2], scene::AXIS_Z),
+        line(directions[0], palette.axis_x),
+        line(directions[1], palette.axis_y),
+        line(directions[2], palette.axis_z),
     ]
 }
 

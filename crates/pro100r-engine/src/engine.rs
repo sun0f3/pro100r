@@ -119,6 +119,43 @@ impl Engine {
         self.history.can_undo()
     }
 
+    /// Applies panels without recording an edit: the live state a pointer
+    /// gesture shows on every frame. The gesture records its net effect as one
+    /// command when it ends (`commit_gesture`), so a drag is one undo step, not
+    /// one per frame.
+    pub fn preview_panels(&mut self, changes: Vec<(usize, Panel)>) {
+        for (index, panel) in changes {
+            if let Some(slot) = self.project.panels.get_mut(index) {
+                *slot = panel;
+            }
+        }
+    }
+
+    /// Records a gesture's net effect as one undoable command: every panel
+    /// whose state differs from its gesture-start snapshot. The document
+    /// already holds the final state (the gesture previewed it), so this only
+    /// adds the history step. Returns whether anything changed.
+    pub fn commit_gesture(&mut self, anchors: &[(usize, Panel)], kind: EditKind) -> bool {
+        let mut changes = Vec::new();
+        for (index, before) in anchors {
+            let Some(after) = self.project.panels.get(*index).cloned() else {
+                continue;
+            };
+            if *before != after {
+                changes.push(PanelChange {
+                    index: *index,
+                    before: before.clone(),
+                    after,
+                });
+            }
+        }
+        if changes.is_empty() {
+            return false;
+        }
+        self.apply(Command::ReplacePanels { changes, kind });
+        true
+    }
+
     pub fn can_redo(&self) -> bool {
         self.history.can_redo()
     }
@@ -128,6 +165,29 @@ impl Engine {
         let index = self.project.panels.len();
         self.apply(Command::AddPanel { index, panel });
         index
+    }
+
+    /// Appends a standalone copy of every panel in `panels` as one undoable
+    /// command, and returns the new indices. A copy keeps the whole Panel —
+    /// position, dimensions, orientation, material, decor, colour, locks and
+    /// name — but not its group: a clone joins no group, so it never silently
+    /// grows the group box or its rigid move set.
+    pub fn duplicate_panels(&mut self, panels: Vec<Panel>) -> Vec<usize> {
+        if panels.is_empty() {
+            return Vec::new();
+        }
+        let first = self.project.panels.len();
+        let added: Vec<(usize, Panel)> = panels
+            .into_iter()
+            .enumerate()
+            .map(|(offset, mut panel)| {
+                panel.group = None;
+                (first + offset, panel)
+            })
+            .collect();
+        let indices: Vec<usize> = added.iter().map(|(index, _)| *index).collect();
+        self.apply(Command::AddPanels { panels: added });
+        indices
     }
 
     /// Removes the panel at `index`, capturing it first so the command can be
@@ -325,11 +385,17 @@ impl Engine {
     }
 
     /// Replaces the panel at `index` with `panel`, capturing the previous
-    /// state for undo. Returns false when the index is out of range.
+    /// state for undo. Returns whether a command was recorded: a replacement
+    /// that changes nothing — an out-of-range index, or a drag frame where
+    /// collision kept the panel in place — is not a user edit and stays out of
+    /// the history, like `replace_panels`.
     pub fn replace_panel(&mut self, index: usize, panel: Panel, kind: EditKind) -> bool {
         let Some(before) = self.project.panels.get(index).cloned() else {
             return false;
         };
+        if before == panel {
+            return false;
+        }
         self.apply(Command::ReplacePanel {
             index,
             before,
@@ -360,6 +426,121 @@ mod tests {
         ));
         assert_eq!(e.panels().len(), 1);
         assert_eq!(index, 0);
+    }
+
+    #[test]
+    fn a_gesture_previews_live_and_records_one_undo_step_when_committed() {
+        let mut e = engine();
+        let index = e.add_panel(Panel::new(
+            Vec3::new(100.0, 100.0, 100.0),
+            Orientation::LengthAlongX,
+        ));
+        let start = e.panel(index).unwrap().clone();
+
+        for step in 1..=5 {
+            let mut moved = start.clone();
+            moved.position = start.position + Vec3::new(step as f64 * 10.0, 0.0, 0.0);
+            e.preview_panels(vec![(index, moved)]);
+        }
+        assert_eq!(
+            e.panel(index).unwrap().position,
+            start.position + Vec3::new(50.0, 0.0, 0.0),
+            "a preview is live state"
+        );
+        assert!(e.commit_gesture(&[(index, start.clone())], EditKind::Move));
+
+        assert!(e.undo(), "one undo");
+        assert_eq!(
+            e.panel(index).unwrap().position,
+            start.position,
+            "a whole drag is one undo step, not one per frame"
+        );
+        assert!(e.undo(), "the next undo is the panel creation");
+        assert!(e.panel(index).is_none());
+    }
+
+    #[test]
+    fn previewing_alone_records_nothing_and_a_no_op_commit_records_nothing() {
+        let mut e = engine();
+        let index = e.add_panel(Panel::new(
+            Vec3::new(100.0, 100.0, 100.0),
+            Orientation::LengthAlongX,
+        ));
+        let start = e.panel(index).unwrap().clone();
+        let mut moved = start.clone();
+        moved.position = Vec3::new(300.0, 100.0, 100.0);
+        e.preview_panels(vec![(index, moved.clone())]);
+
+        assert!(
+            !e.commit_gesture(&[(index, moved)], EditKind::Move),
+            "the live state already matches the anchor: nothing to record"
+        );
+        assert!(
+            e.undo(),
+            "a preview left no step: the creation is still the newest edit"
+        );
+        assert!(e.panel(index).is_none());
+    }
+
+    #[test]
+    fn replacing_a_panel_with_an_identical_one_records_nothing() {
+        let mut e = engine();
+        let index = e.add_panel(Panel::new(
+            Vec3::new(100.0, 100.0, 100.0),
+            Orientation::LengthAlongX,
+        ));
+        let start = e.panel(index).unwrap().position;
+        let mut moved = e.panel(index).unwrap().clone();
+        moved.position = Vec3::new(200.0, 100.0, 100.0);
+        assert!(e.replace_panel(index, moved.clone(), EditKind::Move));
+        assert!(
+            !e.replace_panel(index, moved, EditKind::Move),
+            "an identical replacement is not an edit"
+        );
+
+        assert!(e.undo(), "undo goes to the last real move");
+        assert_eq!(
+            e.panel(index).unwrap().position,
+            start,
+            "the no-op did not add a step"
+        );
+    }
+
+    #[test]
+    fn duplicating_panels_appends_standalone_copies_as_one_undo_step() {
+        let mut e = engine();
+        let first = e.add_panel(Panel::new(
+            Vec3::new(100.0, 100.0, 100.0),
+            Orientation::LengthAlongX,
+        ));
+        let second = e.add_panel(Panel::new(
+            Vec3::new(900.0, 100.0, 100.0),
+            Orientation::LengthAlongX,
+        ));
+        e.group_panels(&[first, second], "Cabinet");
+        let source = e.panel(first).unwrap().clone();
+
+        let added = e.duplicate_panels(vec![source.clone()]);
+
+        assert_eq!(added, vec![2], "the copy is appended after the document");
+        let copy = e.panel(2).unwrap();
+        assert_eq!(
+            copy.position, source.position,
+            "the copy keeps the position"
+        );
+        assert_eq!(copy.name, source.name, "the copy keeps the name");
+        assert_eq!(copy.length, source.length);
+        assert!(copy.group.is_none(), "a copy joins no group");
+        let group = e.group_of(first).expect("the source is grouped");
+        assert_eq!(
+            e.group_members(group),
+            vec![first, second],
+            "the group does not grow"
+        );
+
+        assert!(e.undo(), "the copy is one undo step");
+        assert!(e.panel(2).is_none(), "one undo removes the copy");
+        assert_eq!(e.panels().len(), 2);
     }
 
     #[test]

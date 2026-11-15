@@ -39,6 +39,9 @@ xtask/                repository checks: crate layers, toolkit isolation, theme
   (`xtask/src/layers.rs`). The domain stays headless.
 - Colours come from `pro100r_core::theme::Tokens` only
   (`xtask/src/source.rs`); `ui_kit` unpacks them into egui colours.
+- The visual language is `design.md`: the dark and light palettes, the type
+  scale, component recipes, and the theme-switching contract. UI changes
+  follow it.
 - Every widget that a test or a person addresses is published by name into
   `ui_kit::registry`; components never paint their own chrome.
 
