@@ -655,6 +655,41 @@ fn keyboard_nudges_scale_with_shift_and_reach_the_limit_with_shift_alt() {
     );
 }
 
+/// Q and E add the two depth directions to the WASD set: Q pushes the Panel
+/// toward the viewer, E away from it, along the same view depth the camera
+/// looks down (ADR-0007).
+#[test]
+fn q_and_e_nudge_along_the_view_depth() {
+    let mut h = harness_with_panel();
+    h.app.state.select_only(0);
+    h.frame();
+    let forward = h.app.state.camera.view_direction();
+
+    let start = h.app.state.engine.panel(0).unwrap().position;
+    h.key(Key::Q, Modifiers::NONE);
+    let toward = h.app.state.engine.panel(0).unwrap().position - start;
+    assert!(
+        (toward.length() - 1.0).abs() < 1e-6,
+        "Q moves one millimetre, moved {toward:?}"
+    );
+    assert!(
+        toward.dot(forward) < 0.0,
+        "Q must move toward the viewer, moved {toward:?} against {forward:?}"
+    );
+
+    let start = h.app.state.engine.panel(0).unwrap().position;
+    h.key(Key::E, Modifiers::SHIFT);
+    let away = h.app.state.engine.panel(0).unwrap().position - start;
+    assert!(
+        (away.length() - 10.0).abs() < 1e-6,
+        "Shift+E moves ten millimetres, moved {away:?}"
+    );
+    assert!(
+        away.dot(forward) > 0.0,
+        "E must move away from the viewer, moved {away:?} along {forward:?}"
+    );
+}
+
 /// The File menu opens and Save As takes a name: the whole point of the data
 /// driven menu bar.
 #[test]

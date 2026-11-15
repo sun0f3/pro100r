@@ -662,13 +662,14 @@ impl RootView {
         self.nudge_selected(dir, KeyboardStep::FINE);
     }
 
-    /// A keyboard nudge in the window's screen direction, scaled by `step`.
+    /// A keyboard nudge in the window's direction, scaled by `step`.
     ///
     /// This is the single keyboard movement path. Shift+arrow passes
     /// [`KeyboardStep::COARSE`] (10 mm) and Shift+Alt+arrow passes
     /// [`KeyboardStep::ToLimit`]. The direction resolves against the camera's
     /// screen basis, so the panel follows the arrow as drawn on screen in every
-    /// View. The move is still clamped by the collision mode: Shift scales the
+    /// View; the Q and E directions resolve against the same basis as the view
+    /// depth. The move is still clamped by the collision mode: Shift scales the
     /// step, it is not the pointer gesture's collision bypass (ADR-0007).
     pub fn nudge_selected(&mut self, dir: KeyboardMove, step: KeyboardStep) {
         let indices = self.state.selected_indices();
@@ -1442,10 +1443,12 @@ impl RootView {
 
     /// The keyboard map, applied to every key event of the frame.
     ///
-    /// Movement is keyboard-first and laddered (ADR-0007): a bare arrow or WASD
-    /// key moves 1 mm in the window's screen direction, Shift makes that 10 mm,
-    /// and Shift+Alt travels to the limit. Cmd/Ctrl combinations are never
-    /// movements, so they still reach the command shortcuts.
+    /// Movement is keyboard-first and laddered (ADR-0007): a bare arrow, WASD
+    /// or Q/E key moves 1 mm in the window's direction — the screen directions
+    /// for the arrows and WASD, the view depth for Q (toward the viewer) and E
+    /// (away from it) — Shift makes that 10 mm, and Shift+Alt travels to the
+    /// limit. Cmd/Ctrl combinations are never movements, so they still reach
+    /// the command shortcuts.
     fn handle_keys(&mut self, ctx: &Context) {
         let typing = ctx.memory(|memory| memory.focused().is_some());
         let events = ctx.input(|i| i.events.clone());
@@ -1492,7 +1495,7 @@ impl RootView {
             }
             return;
         }
-        if let Some(dir) = screen_direction(key) {
+        if let Some(dir) = movement_direction(key) {
             // Ctrl+letter is not a movement: it belongs to the shortcut map.
             if modifiers.ctrl || modifiers.mac_cmd {
                 return;
@@ -1541,14 +1544,18 @@ impl RootView {
     }
 }
 
-/// The screen direction of a movement key. The arrow keys and WASD are the same
-/// four directions: the arrow as drawn on screen, not the room axis (ADR-0007).
-fn screen_direction(key: Key) -> Option<KeyboardMove> {
+/// The direction of a movement key. The arrow keys, WASD and Q/E all resolve
+/// against the camera's screen basis: the arrows and WASD are the four
+/// directions drawn on screen, Q/E the two depth directions (toward and away
+/// from the viewer), not the room axes (ADR-0007).
+fn movement_direction(key: Key) -> Option<KeyboardMove> {
     match key {
         Key::ArrowUp | Key::W => Some(KeyboardMove::Up),
         Key::ArrowDown | Key::S => Some(KeyboardMove::Down),
         Key::ArrowLeft | Key::A => Some(KeyboardMove::Left),
         Key::ArrowRight | Key::D => Some(KeyboardMove::Right),
+        Key::Q => Some(KeyboardMove::Toward),
+        Key::E => Some(KeyboardMove::Away),
         _ => None,
     }
 }
@@ -1982,6 +1989,50 @@ mod tests {
             300.0,
             "the to-limit nudge must travel in window coordinates"
         );
+    }
+
+    #[test]
+    fn the_key_map_adds_q_and_e_to_the_screen_directions() {
+        assert_eq!(movement_direction(Key::Q), Some(KeyboardMove::Toward));
+        assert_eq!(movement_direction(Key::E), Some(KeyboardMove::Away));
+        assert_eq!(movement_direction(Key::W), Some(KeyboardMove::Up));
+        assert_eq!(movement_direction(Key::A), Some(KeyboardMove::Left));
+        assert_eq!(movement_direction(Key::S), Some(KeyboardMove::Down));
+        assert_eq!(movement_direction(Key::D), Some(KeyboardMove::Right));
+        assert_eq!(movement_direction(Key::I), None, "I is not a movement");
+    }
+
+    #[test]
+    fn q_moves_the_panel_toward_the_camera() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        // The Front view looks along +Y: toward the viewer is -Y.
+        let room = r.state.engine.project().room;
+        r.state.engine.set_view(View::Front);
+        r.state.camera = Camera::for_view(View::Front, &room, VIEWPORT);
+        let before = r.state.engine.panel(index).unwrap().position;
+        r.move_selected_by(KeyboardMove::Toward);
+        let after = r.state.engine.panel(index).unwrap().position;
+        assert_eq!(after.y, before.y - 1.0, "Q steps toward the viewer");
+        assert_eq!(after.x, before.x, "the screen directions do not move");
+        assert_eq!(after.z, before.z, "the screen directions do not move");
+    }
+
+    #[test]
+    fn e_moves_the_panel_away_from_the_camera() {
+        let mut r = root();
+        let index = r
+            .add_panel_at(ActiveSurface::Floor, Vec3::new(1000.0, 1000.0, 0.0))
+            .unwrap();
+        let room = r.state.engine.project().room;
+        r.state.engine.set_view(View::Front);
+        r.state.camera = Camera::for_view(View::Front, &room, VIEWPORT);
+        let before = r.state.engine.panel(index).unwrap().position;
+        r.nudge_selected(KeyboardMove::Away, KeyboardStep::COARSE);
+        let after = r.state.engine.panel(index).unwrap().position;
+        assert_eq!(after.y, before.y + 10.0, "Shift+E steps away by 10 mm");
     }
 
     #[test]

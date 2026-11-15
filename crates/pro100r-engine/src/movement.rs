@@ -35,14 +35,20 @@ impl MoveDirection {
     }
 }
 
-/// A screen-space direction for keyboard movement. The arrow keys and WASD
-/// map onto the same values.
+/// A keyboard movement direction, in the window's frame. The arrow keys and
+/// WASD map onto the four screen directions; Q and E add the two directions
+/// along the view depth, so the selected Panel can be pushed into and out of
+/// the screen as well as across it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyboardMove {
     Up,
     Down,
     Left,
     Right,
+    /// Out of the screen, toward the viewer (Q).
+    Toward,
+    /// Into the scene, away from the viewer (E).
+    Away,
 }
 
 /// How far one keyboard nudge moves a panel. The modifier ladder is part of
@@ -159,12 +165,14 @@ fn to_room_wall(panel: &Panel, room: &Room, axis: Axis, sign: f64) -> Vec3 {
         .with_component(axis_index, corner + extent / 2.0)
 }
 
-/// The centre position after a keyboard nudge in the screen direction `dir`.
+/// The centre position after a keyboard nudge in the window's direction `dir`.
 ///
-/// The screen direction resolves through [`keyboard_move_axes`], so the
-/// nudge follows the window — the current view's screen basis — rather than
-/// the room's fixed axes. `step` is either a distance in millimetres or
-/// [`KeyboardStep::ToLimit`], which travels until the panel reaches its
+/// The direction resolves through [`keyboard_move_axes`], so the nudge
+/// follows the window — the current view's screen basis — rather than the
+/// room's fixed axes. `dir` is one of the four screen directions, or one of
+/// the two depth directions: [`KeyboardMove::Toward`] out of the screen and
+/// [`KeyboardMove::Away`] into it. `step` is either a distance in millimetres
+/// or [`KeyboardStep::ToLimit`], which travels until the panel reaches its
 /// limit.
 ///
 /// Keyboard nudges never bypass the collision checks: the panel always stops
@@ -772,10 +780,10 @@ fn set_dimension(panel: &mut Panel, axis: Axis, extent: f64) {
 /// The room axis and sign a screen-space direction maps to for the current
 /// view, given the camera's world-space screen basis (right, up).
 ///
-/// This is the single source of truth for the WASD and arrow-key mapping.
-/// For the four axis-aligned views the basis is fixed by the view table and
-/// the passed vectors are ignored; for `Perspective` the caller passes the
-/// live camera's `screen_basis()`.
+/// This is the single source of truth for the WASD, arrow-key and Q/E
+/// mapping. For the four axis-aligned views the basis is fixed by the view
+/// table and the passed vectors are ignored; for `Perspective` the caller
+/// passes the live camera's `screen_basis()`.
 pub fn keyboard_move_axes(view: View, right: Vec3, up: Vec3, dir: KeyboardMove) -> (Axis, f64) {
     let (right, up) = match view {
         View::Front => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
@@ -784,6 +792,9 @@ pub fn keyboard_move_axes(view: View, right: Vec3, up: Vec3, dir: KeyboardMove) 
         View::Bottom => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)),
         View::Perspective => (right, up),
     };
+    // The screen basis is orthonormal, so its cross product is the direction
+    // the camera looks in: the depth the Q and E keys travel along.
+    let forward = up.cross(right);
     match dir {
         KeyboardMove::Right => dominant_axis_and_sign(right),
         KeyboardMove::Left => {
@@ -793,6 +804,11 @@ pub fn keyboard_move_axes(view: View, right: Vec3, up: Vec3, dir: KeyboardMove) 
         KeyboardMove::Up => dominant_axis_and_sign(up),
         KeyboardMove::Down => {
             let (axis, sign) = dominant_axis_and_sign(up);
+            (axis, -sign)
+        }
+        KeyboardMove::Away => dominant_axis_and_sign(forward),
+        KeyboardMove::Toward => {
+            let (axis, sign) = dominant_axis_and_sign(forward);
             (axis, -sign)
         }
     }
@@ -820,6 +836,7 @@ mod tests {
     use crate::movement::{keyboard_move_axes, KeyboardMove};
     use pro100r_core::document::Orientation;
     use pro100r_core::geometry::Vec3;
+    use pro100r_core::scene::camera::{Camera, VIEWPORT};
 
     #[test]
     fn a_corner_drag_resizes_the_two_in_plane_dimensions() {
@@ -965,6 +982,78 @@ mod tests {
     /// The screen basis of the Front view.
     fn front_basis() -> (Vec3, Vec3) {
         (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
+    }
+
+    #[test]
+    fn q_and_e_move_along_the_view_depth() {
+        let (right, up) = front_basis();
+        // The front view looks along +Y: away from the viewer is +Y and
+        // toward the viewer is -Y.
+        assert_eq!(
+            keyboard_move_axes(View::Front, right, up, KeyboardMove::Away),
+            (Axis::Y, 1.0)
+        );
+        assert_eq!(
+            keyboard_move_axes(View::Front, right, up, KeyboardMove::Toward),
+            (Axis::Y, -1.0)
+        );
+    }
+
+    #[test]
+    fn the_depth_keys_follow_the_view_in_the_top_and_bottom_views() {
+        // The top view looks down, so toward the viewer is +Z and away is -Z.
+        assert_eq!(
+            keyboard_move_axes(
+                View::Top,
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                KeyboardMove::Toward
+            ),
+            (Axis::Z, 1.0)
+        );
+        assert_eq!(
+            keyboard_move_axes(
+                View::Top,
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                KeyboardMove::Away
+            ),
+            (Axis::Z, -1.0)
+        );
+        // The bottom view looks up, so the two depth directions swap.
+        assert_eq!(
+            keyboard_move_axes(
+                View::Bottom,
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, -1.0, 0.0),
+                KeyboardMove::Toward
+            ),
+            (Axis::Z, -1.0)
+        );
+    }
+
+    #[test]
+    fn the_depth_keys_follow_the_perspective_camera() {
+        // In Perspective the depth comes from the passed screen basis. The
+        // camera's forward vector is the cross product of that basis, so
+        // "away" must resolve to the dominant axis of the view direction.
+        let camera = Camera::for_view(
+            View::Perspective,
+            &Room::new(4000.0, 3000.0, 2500.0).unwrap(),
+            VIEWPORT,
+        );
+        let (right, up) = camera.screen_basis();
+        assert_eq!(
+            keyboard_move_axes(View::Perspective, right, up, KeyboardMove::Away),
+            dominant_axis_and_sign(camera.view_direction())
+        );
+        let (away_axis, away_sign) =
+            keyboard_move_axes(View::Perspective, right, up, KeyboardMove::Away);
+        assert_eq!(
+            keyboard_move_axes(View::Perspective, right, up, KeyboardMove::Toward),
+            (away_axis, -away_sign),
+            "toward is the exact opposite of away"
+        );
     }
 
     #[test]

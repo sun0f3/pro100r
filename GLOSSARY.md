@@ -123,10 +123,12 @@ dimension has no handles. The decision is recorded in ADR-0008.
 
 ## Keyboard nudge
 
-A one-key move of the selected Panel in the **window's** screen direction. The
-arrow keys and WASD share the four directions; the camera's screen basis maps
-each onto the room axis that dominates it, so the Panel follows the arrow as
-drawn on screen in every View. The distance scales with the modifiers: a bare
+A one-key move of the selected Panel in the **window's** direction. The
+arrow keys and WASD share the four screen directions, and **Q** and **E** add
+the two depth directions (toward the viewer and away from it); the camera's
+screen basis maps each onto the room axis that dominates it, so the Panel
+follows the arrow as drawn on screen in every View. The distance scales with the
+modifiers: a bare
 arrow moves 1 mm, **Shift+arrow** moves 10 mm, and **Shift+Alt+arrow** travels
 until the Panel reaches its limit — the nearest valid boundary in Basic mode,
 otherwise the room wall. Every nudge that moves the Panel is one undoable

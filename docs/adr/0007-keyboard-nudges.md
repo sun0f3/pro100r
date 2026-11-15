@@ -10,6 +10,15 @@ camera's screen basis picks the room axis that dominates the arrow, so the
 Panel follows the arrow as drawn on screen in Perspective as well as in Front,
 Rear, Top, and Bottom. The keyboard path is `movement::keyboard_move`.
 
+**Q** and **E** complete the set with the two directions along the view depth:
+Q moves the Panel **toward the viewer** (out of the screen) and E **away from
+it** (into the scene). They resolve against the same basis — the camera's view
+direction is the cross product of its screen basis — so the same modifier
+ladder applies: 1 mm bare, 10 mm with Shift, travel to the limit with
+Shift+Alt. The depth direction is still reduced to the room axis that
+dominates it, like the four screen directions, so the Panel never moves
+diagonally.
+
 "Until the limit" is always finite. In Basic mode the limit is the nearest
 valid boundary — a neighbouring Panel ahead, otherwise the room wall. Advanced
 mode applies no collision bound, and the Shift bypass suspends it; for those
@@ -42,7 +51,11 @@ would leave the Panel at an absurd coordinate far outside every useful range.
 - A nudge that resolves to the Panel's current position records no Command,
   so pressing an arrow against a wall does not fill the undo history.
 - The modifier ladder applies to both the arrows and WASD, so the two aliases
-  never diverge.
+  never diverge, and to Q/E, so the depth directions scale the same way.
+- Q and E jump the Panel between depths in Top and Bottom — toward the viewer
+  is up (+Z) in Top and down (−Z) in Bottom — because the depth is the axis
+  the view looks along. In Perspective the depth follows the orbit, so the
+  Panel always moves straight out of or into the screen.
 - The Toolbar's movement buttons keep the room's fixed axes; only the
   keyboard uses window coordinates.
 - Cmd/Ctrl combinations are never movements, so shortcuts such as Cmd+S keep
