@@ -1190,3 +1190,84 @@ fn the_align_docker_does_not_cover_the_feature_manager() {
         "the align docker at {align:?} must clear the tree at {feature:?}"
     );
 }
+
+/// Double-clicking a group row opens its settings; confirming the name is an
+/// undoable rename, like a panel rename in the PropertyManager.
+#[test]
+fn a_group_rename_from_the_feature_manager_is_undoable() {
+    let mut h = grouped_harness();
+    h.frames(2);
+    let id = h.app.state.engine.groups()[0].id;
+    let row = format!("feature-group-{}", id.get());
+
+    // Let egui's click history expire: the fixture already clicked twice.
+    h.wait(0.8);
+    h.double_click(&row);
+    assert!(
+        h.has("group-settings"),
+        "double-clicking the group opens its settings"
+    );
+    h.replace_text("group-name", "Cabinet");
+    h.click("group-settings-ok");
+    assert!(!h.has("group-settings"), "OK closes the settings");
+    assert_eq!(h.app.state.engine.group(id).unwrap().name, "Cabinet");
+
+    h.app.undo();
+    h.frame();
+    assert_eq!(
+        h.app.state.engine.group(id).unwrap().name,
+        "Group 1",
+        "undo restores the previous name"
+    );
+}
+
+#[test]
+fn an_empty_group_name_keeps_the_settings_open() {
+    let mut h = grouped_harness();
+    h.frames(2);
+    let id = h.app.state.engine.groups()[0].id;
+    let row = format!("feature-group-{}", id.get());
+
+    // Let egui's click history expire: the fixture already clicked twice.
+    h.wait(0.8);
+    h.double_click(&row);
+    h.replace_text("group-name", "   ");
+    h.click("group-settings-ok");
+    assert!(
+        h.has("group-settings"),
+        "the settings stay open while the name is empty"
+    );
+    assert_eq!(h.app.state.engine.group(id).unwrap().name, "Group 1");
+}
+
+#[test]
+fn escape_cancels_a_group_rename() {
+    let mut h = grouped_harness();
+    h.frames(2);
+    let id = h.app.state.engine.groups()[0].id;
+    let row = format!("feature-group-{}", id.get());
+
+    // Let egui's click history expire: the fixture already clicked twice.
+    h.wait(0.8);
+    h.double_click(&row);
+    h.replace_text("group-name", "Cabinet");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.has("group-settings"), "Escape closes the settings");
+    assert_eq!(h.app.state.engine.group(id).unwrap().name, "Group 1");
+}
+
+/// The name field takes the focus with the whole name selected, so opening the
+/// dialog and typing replaces the old name without a click.
+#[test]
+fn the_group_name_field_is_ready_to_type_over() {
+    let mut h = grouped_harness();
+    h.frames(2);
+    let id = h.app.state.engine.groups()[0].id;
+    let row = format!("feature-group-{}", id.get());
+
+    h.wait(0.8);
+    h.double_click(&row);
+    h.run(vec![egui::Event::Text("Cabinet".into())]);
+    h.click("group-settings-ok");
+    assert_eq!(h.app.state.engine.group(id).unwrap().name, "Cabinet");
+}

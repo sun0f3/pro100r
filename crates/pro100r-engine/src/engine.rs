@@ -281,6 +281,22 @@ impl Engine {
         true
     }
 
+    /// Renames a group. The name is trimmed; an empty name and the group's
+    /// current name are rejected. Returns whether a rename command was
+    /// recorded.
+    pub fn rename_group(&mut self, id: GroupId, name: impl AsRef<str>) -> bool {
+        let Some(before) = self.project.group(id).cloned() else {
+            return false;
+        };
+        let name = name.as_ref().trim();
+        if name.is_empty() || name == before.name {
+            return false;
+        }
+        let after = Group::new(id, name);
+        self.apply(Command::RenameGroup { before, after });
+        true
+    }
+
     /// Replaces several panels in one user action, so undo restores all of
     /// them at once. Returns false when any index is out of range or nothing
     /// changed.
@@ -484,6 +500,42 @@ mod tests {
             Orientation::LengthAlongX,
         ));
         e
+    }
+
+    #[test]
+    fn renaming_a_group_is_undoable() {
+        let mut e = two_panels();
+        let id = e.group_panels(&[0, 1], "Frame").unwrap();
+
+        assert!(e.rename_group(id, "  Cabinet  "));
+        assert_eq!(e.group(id).unwrap().name, "Cabinet");
+
+        assert!(e.undo());
+        assert_eq!(e.group(id).unwrap().name, "Frame");
+
+        assert!(e.redo());
+        assert_eq!(e.group(id).unwrap().name, "Cabinet");
+    }
+
+    #[test]
+    fn an_empty_group_name_is_rejected() {
+        let mut e = two_panels();
+        let id = e.group_panels(&[0, 1], "Frame").unwrap();
+        let before = e.can_undo();
+
+        assert!(!e.rename_group(id, "   "));
+        assert_eq!(e.group(id).unwrap().name, "Frame");
+        assert_eq!(e.can_undo(), before, "no command is recorded");
+    }
+
+    #[test]
+    fn renaming_a_group_to_its_current_name_is_a_no_op() {
+        let mut e = two_panels();
+        let id = e.group_panels(&[0, 1], "Frame").unwrap();
+        let before = e.can_undo();
+
+        assert!(!e.rename_group(id, "Frame"));
+        assert_eq!(e.can_undo(), before);
     }
 
     #[test]

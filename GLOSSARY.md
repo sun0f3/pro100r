@@ -92,8 +92,8 @@ then do the group box, its resize handles and rigid movement apply.
 A named set of Panels that moves and stretches as one object. Groups are flat — a
 group contains panels, never another group — and a panel belongs to at most one
 group. Membership is stored on the panel (`Panel.group`); the project owns the
-group's identity and name. Grouping and ungrouping are undoable Commands. Groups
-are saved with the project; older files load with no groups.
+group's identity and name. Grouping, ungrouping and renaming are undoable
+Commands. Groups are saved with the project; older files load with no groups.
 
 _Avoid_: assembly, cluster, container
 
@@ -272,10 +272,11 @@ command is declared once and appears everywhere.
 The Docker on the left that shows the project's structure: the project name, the
 Room's dimensions, every Group (a foldable row with its panels indented below it)
 and every ungrouped Panel. It is a read-only view of the engine: clicking a row
-selects that Panel or Group (Ctrl/Cmd-click extends the selection) and
-double-clicking a Panel opens the PropertyManager. A group's eye hides or
-restores every member; the disclosure triangle folds the group without changing
-the selection. The fold state is presentation-only and not saved.
+selects that Panel or Group (Ctrl/Cmd-click extends the selection),
+double-clicking a Panel opens the PropertyManager, and double-clicking a Group
+opens its GroupSettings. A group's eye hides or restores every member; the
+disclosure triangle folds the group without changing the selection. The fold
+state is presentation-only and not saved.
 
 _Avoid_: Browser, tree view, design tree
 
@@ -291,6 +292,14 @@ The Modal that edits the selected Panel: Length, Width, Thickness with their
 dimension locks, the optional name, the material, the colour and the Decor tile. The working
 copy is validated only on confirm; a rejected dimension keeps the Modal open and
 the Panel unchanged.
+
+### GroupSettings
+
+The Modal that renames a Group, opened by double-clicking the group's
+FeatureManager row. The name field takes the focus with the name selected when
+the Modal opens. Confirming a non-empty name is one undoable Rename Group
+command; an empty name keeps the Modal open. Cancelling or Escape leaves the
+name unchanged.
 
 ### Status bar
 

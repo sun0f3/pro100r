@@ -38,8 +38,9 @@ use pro100r_engine::{EditKind, Engine};
 
 use crate::app::viewport::{Gesture, ResizeHandle};
 use crate::app::{
-    command_manager, context_menu, feature_manager, files, heads_up, menu_bar, property_manager,
-    status_bar, viewport, AppState, ContextTarget, PanelSettingsState, SaveAsState, ToolbarTab,
+    command_manager, context_menu, feature_manager, files, group_settings, heads_up, menu_bar,
+    property_manager, status_bar, viewport, AppState, ContextTarget, GroupSettingsState,
+    PanelSettingsState, SaveAsState, ToolbarTab,
 };
 use crate::ui_kit::{frame, registry, widgets, Surface};
 
@@ -240,6 +241,7 @@ impl RootView {
                 multi_selected: Vec::new(),
                 arming_add_panel: false,
                 settings: None,
+                group_settings: None,
                 fullscreen: false,
                 status_message: None,
                 conflicts,
@@ -303,8 +305,10 @@ impl RootView {
 
         self.handle_keys(ctx);
 
-        let dialog_open =
-            self.state.settings.is_some() || self.state.save_as.is_some() || self.state.open_dialog;
+        let dialog_open = self.state.settings.is_some()
+            || self.state.group_settings.is_some()
+            || self.state.save_as.is_some()
+            || self.state.open_dialog;
         let mut blocked = chrome.blocked();
         if dialog_open {
             // A modal owns the pointer: the scene behind it is inert
@@ -347,6 +351,9 @@ impl RootView {
 
         if self.state.settings.is_some() {
             property_manager::show(self, ctx);
+        }
+        if self.state.group_settings.is_some() {
+            group_settings::show(self, ctx);
         }
         if self.state.save_as.is_some() {
             files::save_as_dialog(self, ctx);
@@ -414,6 +421,35 @@ impl RootView {
     /// Closes the PropertyManager, leaving the panel unchanged.
     pub fn cancel_settings(&mut self) {
         self.state.settings = None;
+    }
+
+    /// Opens the GroupSettings dialog for `id`.
+    pub fn open_group_settings(&mut self, id: GroupId) {
+        self.close_context_menu();
+        let Some(group) = self.state.engine.group(id).cloned() else {
+            return;
+        };
+        self.state.group_settings = Some(GroupSettingsState::from_group(&group));
+    }
+
+    /// Applies the group name as an undoable Rename command and closes the
+    /// dialog. An empty name keeps it open.
+    pub fn confirm_group_settings(&mut self) {
+        let Some(settings) = self.state.group_settings.take() else {
+            return;
+        };
+        let Some(name) = settings.apply() else {
+            self.state.group_settings = Some(settings);
+            return;
+        };
+        if self.state.engine.rename_group(settings.id, &name) {
+            self.state.status_message = Some(format!("Group renamed to {name}"));
+        }
+    }
+
+    /// Closes the GroupSettings dialog, leaving the name unchanged.
+    pub fn cancel_group_settings(&mut self) {
+        self.state.group_settings = None;
     }
 
     /// Creates a standard panel centred at `point` on the surface, aligned
@@ -1527,6 +1563,8 @@ impl RootView {
             self.state.open_menu = None;
         } else if self.state.settings.is_some() {
             self.cancel_settings();
+        } else if self.state.group_settings.is_some() {
+            self.cancel_group_settings();
         } else if self.state.save_as.is_some() {
             self.cancel_save_as();
         } else if self.state.open_dialog {

@@ -5,7 +5,8 @@
 //! area, and selection in the tree and in the scene are the same selection.
 //! The tree is a read-only view of the engine: it never mutates the document.
 //! Clicking a panel selects it; Ctrl/Cmd-click toggles it into the
-//! multi-selection; double-clicking opens the PropertyManager.
+//! multi-selection; double-clicking opens the PropertyManager. Double-clicking
+//! a group row opens its GroupSettings dialog, where its name can be changed.
 //!
 //! Groups are foldable: a group row carries a disclosure triangle, its name
 //! and an eye, and its members are indented below it while expanded. The
@@ -60,6 +61,7 @@ pub fn show(root: &mut RootView, ui: &mut Ui, chrome: &Chrome) {
 
     let mut picked = None;
     let mut opened = None;
+    let mut opened_group = None;
     let mut toggled = None;
     let mut toggled_group = None;
     let mut toggled_fold = None;
@@ -107,7 +109,9 @@ pub fn show(root: &mut RootView, ui: &mut Ui, chrome: &Chrome) {
                                 let row_id = format!("feature-group-{}", id.get());
                                 let response =
                                     widgets::tree_row(ui, &row_id, name, *active, *muted);
-                                if response.clicked() {
+                                if response.double_clicked() {
+                                    opened_group = Some(*id);
+                                } else if response.clicked() {
                                     picked = Some(GroupPick::Group(*id));
                                 }
                             });
@@ -154,6 +158,8 @@ pub fn show(root: &mut RootView, ui: &mut Ui, chrome: &Chrome) {
     } else if let Some(index) = opened {
         root.select_panel(index, false);
         root.open_settings();
+    } else if let Some(id) = opened_group {
+        root.open_group_settings(id);
     } else if let Some(picked) = picked {
         let extend = ui.ctx().input(|i| i.modifiers.command);
         match picked {

@@ -62,6 +62,9 @@ pub enum Command {
         added_groups: Vec<Group>,
         removed_groups: Vec<Group>,
     },
+    /// A group was renamed. `before` and `after` are complete group
+    /// snapshots, so undo restores the previous name in one step.
+    RenameGroup { before: Group, after: Group },
 }
 
 impl Command {
@@ -97,6 +100,7 @@ impl Command {
                 remove_groups(project, removed_groups);
                 add_groups(project, added_groups);
             }
+            Command::RenameGroup { after, .. } => replace_group(project, after),
         }
     }
 
@@ -141,6 +145,10 @@ impl Command {
                 added_groups: removed_groups.clone(),
                 removed_groups: added_groups.clone(),
             },
+            Command::RenameGroup { before, after } => Command::RenameGroup {
+                before: after.clone(),
+                after: before.clone(),
+            },
         }
     }
 }
@@ -177,6 +185,16 @@ fn add_groups(project: &mut Project, groups: &[Group]) {
         {
             project.groups.push(group.clone());
         }
+    }
+}
+
+fn replace_group(project: &mut Project, group: &Group) {
+    if let Some(existing) = project
+        .groups
+        .iter_mut()
+        .find(|existing| existing.id == group.id)
+    {
+        *existing = group.clone();
     }
 }
 

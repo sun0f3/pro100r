@@ -1,6 +1,6 @@
 # Группы панелей
 
-**Status:** accepted (2026-11-14)
+**Status:** accepted (2026-11-14); group renaming added 2026-11-15
 
 ## Зачем
 
@@ -159,10 +159,12 @@ pub struct Group {                       // Clone, PartialEq, Eq, serde
 - Клик по имени группы выделяет всю группу; Ctrl/Cmd — как в сцене.
 - Клик по eye группы скрывает/показывает все её видимые панели; eye панели
   работает как раньше.
-- Двойной клик по панели открывает PropertyManager; двойной клик по группе
-  пока ничего не открывает (не цель этой итерации).
+- Двойной клик по панели открывает PropertyManager; двойной клик по строке
+  группы открывает диалог GroupSettings для переименования.
 - Новые имена виджетов: `feature-group-<id>`, `feature-group-toggle-<id>`,
   `feature-eye-group-<id>`; строки панелей сохраняют `feature-panel-<index>`.
+  Диалог переименования публикует `group-settings`, `group-name`,
+  `group-settings-ok` и `group-settings-cancel`.
 
 ## Команды
 
@@ -179,8 +181,13 @@ pub struct Group {                       // Clone, PartialEq, Eq, serde
   же команде.
 - `UngroupSelected`: разбираются все группы, затронутые выделением; все их
   панели становятся одиночными; сущности групп удаляются.
-- Имя новой группы: `Group N` (`N = groups.len() + 1`). Переименование — не
-  в этой итерации.
+- Имя новой группы: `Group N` (`N = groups.len() + 1`).
+- Переименование: двойной клик по строке группы открывает модальный
+  GroupSettings с полем имени; поле получает фокус, имя выделено, так что
+  набор сразу заменяет его. OK записывает `RenameGroup`. Имя обрезается по
+  краям, пустое имя не принимается (диалог остаётся открыт), совпадающее с
+  текущим — no-op. Cancel и Escape имя не меняют. В таблицу команд
+  переименование не входит: это действие строки дерева.
 - Delete при выделенной группе удаляет все выделенные панели одной командой
   (иначе удаление одной панели из группы было бы неожиданным).
 
@@ -189,19 +196,20 @@ pub struct Group {                       // Clone, PartialEq, Eq, serde
 `Command` расширяется:
 
 ```rust
-GroupPanels { changes: Vec<PanelChange>, group: Group, removed_groups: Vec<Group> }
-UngroupPanels { changes: Vec<PanelChange>, removed_groups: Vec<Group> }
-DeletePanels { removed: Vec<(usize, Panel)> }   // для группового Delete
+GroupPanels { changes: Vec<PanelChange>, added_groups: Vec<Group>, removed_groups: Vec<Group> }
+DeletePanels { panels: Vec<(usize, Panel)> }      // для группового Delete
+RenameGroup { before: Group, after: Group }       // полные снимки группы
 ```
 
 - `Command::apply` теперь работает с `Project`, а не только с `Vec<Panel>`:
   групповые команды меняют и панели, и список групп.
 - Инверсии восстанавливают и панели, и группы; undo/redo группы — один шаг.
+- `RenameGroup` заменяет группу с тем же id; инверсия меняет снимки местами.
 
 ## Не-цели
 
 - Вложенные группы.
-- Переименование групп и свойства группы.
+- Свойства группы, кроме имени (ширина/переменные и т.п.).
 - Переменные группы (`Group.Width` и т.п.) — отдельная будущая фича.
 - Вход «внутрь» группы для редактирования (double-click drill-in).
 - Групповые размеры/размерные линии на box-е.
@@ -211,13 +219,16 @@ DeletePanels { removed: Vec<(usize, Panel)> }   // для группового D
 - core: AABB группы; `Panel::group` по умолчанию `None`; box рисуется
   только для выделенной группы; сериализация групп и обратная
   совместимость; отказ при висячей ссылке.
-- engine: group/ungroup + undo; жёсткое перемещение всех участников;
+- engine: group/ungroup + undo; переименование группы + undo, отказ пустого
+  имени и no-op для текущего; жёсткое перемещение всех участников;
   пропорциональное растяжение (полки тянутся, боковины переносятся);
   неподвижная противоположная сторона; упор в соседа в Basic; отсутствие
   растягиваемых панелей.
 - ui: ⌘G/⇧⌘G; клик по панели группы выделяет всю группу; foldable-строка
   браузера раскрывается/сворачивается; перетаскивание группы двигает все
-  панели; ручка группы удлиняет панели; контекстное меню.
+  панели; ручка группы удлиняет панели; контекстное меню; двойной клик по
+  группе открывает GroupSettings, OK переименовывает с undo, пустое имя
+  оставляет диалог открытым, Escape отменяет.
 
 ## Файлы
 
@@ -227,6 +238,7 @@ DeletePanels { removed: Vec<(usize, Panel)> }   // для группового D
 - `crates/pro100r-core/src/scene/options.rs`, `render.rs`, `theme.rs`
 - `crates/pro100r-engine/src/command.rs`, `engine.rs`, `movement.rs`
 - `crates/pro100r-ui/src/app/mod.rs`, `shell.rs`, `viewport.rs`,
-  `feature_manager.rs`, `commands.rs`, `context_menu.rs`, `status_bar.rs`
+  `feature_manager.rs`, `group_settings.rs`, `commands.rs`, `context_menu.rs`,
+  `status_bar.rs`
 - `crates/pro100r-ui/src/ui_kit/widgets.rs`
 - `GLOSSARY.md`, `docs/adr/0012-panel-groups.md`

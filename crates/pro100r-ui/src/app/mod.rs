@@ -13,6 +13,7 @@ use pro100r_core::scene::camera::Camera;
 use pro100r_core::scene::ContactMode;
 use pro100r_engine::Engine;
 
+use crate::app::group_settings::GroupSettingsState;
 use crate::app::property_manager::PanelSettingsState;
 
 pub mod command_manager;
@@ -20,6 +21,7 @@ pub mod commands;
 pub mod context_menu;
 pub mod feature_manager;
 pub mod files;
+pub mod group_settings;
 pub mod heads_up;
 pub mod menu_bar;
 pub mod property_manager;
@@ -78,6 +80,8 @@ pub struct AppState {
     pub arming_add_panel: bool,
     /// The PropertyManager's working copy. `Some` means the dialog is open.
     pub settings: Option<PanelSettingsState>,
+    /// The GroupSettings dialog's working copy. `Some` means it is open.
+    pub group_settings: Option<GroupSettingsState>,
     pub fullscreen: bool,
     pub status_message: Option<String>,
     /// The engine's conflict report, recomputed by `refresh_conflicts`.
