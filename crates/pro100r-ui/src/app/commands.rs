@@ -30,6 +30,7 @@ pub enum CommandId {
     GroupPanels,
     UngroupPanels,
     PanelAdd,
+    PanelExtend,
     MoveForward,
     MoveBackward,
     MoveLeft,
@@ -80,6 +81,7 @@ impl CommandId {
         CommandId::GroupPanels,
         CommandId::UngroupPanels,
         CommandId::PanelAdd,
+        CommandId::PanelExtend,
         CommandId::MoveForward,
         CommandId::MoveBackward,
         CommandId::MoveLeft,
@@ -117,6 +119,7 @@ impl CommandId {
             CommandId::GroupPanels => "edit.group",
             CommandId::UngroupPanels => "edit.ungroup",
             CommandId::PanelAdd => "panel.add",
+            CommandId::PanelExtend => "panel.extend",
             CommandId::MoveForward => "panel.move-forward",
             CommandId::MoveBackward => "panel.move-backward",
             CommandId::MoveLeft => "panel.move-left",
@@ -155,6 +158,7 @@ impl CommandId {
             CommandId::GroupPanels => "Group Panels",
             CommandId::UngroupPanels => "Ungroup Panels",
             CommandId::PanelAdd => "Add Panel",
+            CommandId::PanelExtend => "Extend Panel",
             CommandId::MoveForward => "Forward",
             CommandId::MoveBackward => "Back",
             CommandId::MoveLeft => "Left",
@@ -192,6 +196,7 @@ impl CommandId {
             CommandId::EditDelete => Some("⌫"),
             CommandId::GroupPanels => Some("⌘G"),
             CommandId::UngroupPanels => Some("⇧⌘G"),
+            CommandId::PanelExtend => Some("R"),
             CommandId::ModeToggle => Some("I"),
             CommandId::Fullscreen => Some("F11"),
             _ => None,
@@ -210,7 +215,7 @@ impl CommandId {
             | CommandId::EditDelete
             | CommandId::GroupPanels
             | CommandId::UngroupPanels => Group::Edit,
-            CommandId::PanelAdd => Group::Panels,
+            CommandId::PanelAdd | CommandId::PanelExtend => Group::Panels,
             CommandId::MoveForward
             | CommandId::MoveBackward
             | CommandId::MoveLeft
@@ -250,6 +255,7 @@ pub fn enabled(command: CommandId, state: &AppState) -> bool {
                 .is_some_and(|panel| panel.group.is_some())
         }),
         CommandId::EditDelete
+        | CommandId::PanelExtend
         | CommandId::MoveForward
         | CommandId::MoveBackward
         | CommandId::MoveLeft
@@ -304,6 +310,7 @@ pub fn run(command: CommandId, root: &mut RootView) -> bool {
             root.ungroup_selected();
         }
         CommandId::PanelAdd => root.toggle_add_panel(),
+        CommandId::PanelExtend => root.extend_selected(),
         CommandId::MoveForward => root.move_selected(MoveDirection::Forward),
         CommandId::MoveBackward => root.move_selected(MoveDirection::Backward),
         CommandId::MoveLeft => root.move_selected(MoveDirection::Left),
@@ -357,7 +364,7 @@ pub const RIBBON: &[RibbonTab] = &[
         groups: &[
             RibbonGroup {
                 label: "Panels",
-                commands: &[CommandId::PanelAdd],
+                commands: &[CommandId::PanelAdd, CommandId::PanelExtend],
             },
             RibbonGroup {
                 label: "Edit",
@@ -441,6 +448,7 @@ pub fn menus(state: &AppState) -> Vec<ui_kit_menu::Menu> {
             .item(item(CommandId::EditRedo))
             .separator()
             .item(item(CommandId::EditDelete))
+            .item(item(CommandId::PanelExtend))
             .separator()
             .item(item(CommandId::GroupPanels))
             .item(item(CommandId::UngroupPanels)),

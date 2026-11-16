@@ -72,6 +72,10 @@ impl KeyboardStep {
 /// "Far enough" that clamping always lands the panel exactly on the limit.
 const TO_LIMIT: f64 = f64::MAX / 4.0;
 
+/// Growth below this, in millimetres, is the same limit recomputed rather
+/// than a reach: the extension skips it and records no Command.
+const EXTEND_EPS: f64 = 1e-6;
+
 /// The resolved center position after moving the panel by `delta` along one
 /// room axis. `delta` is in millimetres.
 ///
@@ -367,6 +371,69 @@ fn dimension_locked(panel: &Panel, axis: Axis) -> bool {
     } else {
         panel.locks.thickness
     }
+}
+
+/// The Panel grown along `axis` until both of its ends reach what stands in
+/// the way: in Basic mode the nearest perpendicular neighbour or the room
+/// wall, and in Advanced mode the room wall alone, exactly like
+/// [`move_to_limit`]. Both ends grow, so a shelf fixed against one side reaches
+/// across to the other and a shelf hanging in the middle reaches both sides; an
+/// end that already abuts something stays where it is.
+///
+/// The Panel never shrinks, so a press against a limit leaves it untouched and
+/// records nothing. Only the dimension running along `axis` changes: the
+/// other two are kept, the orientation stays, and the centre moves by half of
+/// each reach. The thickness never stretches, and neither does a locked
+/// dimension; either case returns `None`.
+///
+/// This is the R command (ADR-0014): one key press stretches panels out to
+/// their perpendicular neighbours instead of dragging a resize handle.
+pub fn extend_to_limit(
+    panel: &Panel,
+    index: usize,
+    panels: &[Panel],
+    room: &Room,
+    axis: Axis,
+    mode: CollisionMode,
+) -> Option<Panel> {
+    if !panel.is_stretchable_along(axis) {
+        return None;
+    }
+    let axis_index = axis.index();
+    let aabb = panel.aabb();
+    let extent = aabb.size().component(axis_index);
+    let min = aabb.min.component(axis_index);
+    let max = aabb.max.component(axis_index);
+
+    // Advanced mode ignores neighbours: the room wall is the only limit, so
+    // the search is the same as a Basic-mode one against no other panel.
+    let others: Vec<Aabb> = if mode == CollisionMode::Basic {
+        panels
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, panel)| panel.aabb())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let bounds = room.bounds();
+    // `limits_for_axis` bounds the panel's min corner, so the far limit is a
+    // corner too; adding the extent turns it back into the face the user sees.
+    let near = limits_for_axis(&bounds, &aabb, &others, axis_index, -1.0).min;
+    let far = limits_for_axis(&bounds, &aabb, &others, axis_index, 1.0).max + extent;
+    let new_min = min.min(near);
+    let new_max = max.max(far);
+    if new_max - max < EXTEND_EPS && min - new_min < EXTEND_EPS {
+        return None;
+    }
+
+    let mut extended = panel.clone();
+    set_dimension(&mut extended, axis, new_max - new_min);
+    extended.position = extended
+        .position
+        .with_component(axis_index, (new_min + new_max) / 2.0);
+    Some(extended)
 }
 
 /// Moves several panels by one common delta, as a rigid body.
@@ -777,6 +844,32 @@ fn set_dimension(panel: &mut Panel, axis: Axis, extent: f64) {
     }
 }
 
+/// The camera basis of the View in world space: the screen right and up
+/// vectors. The four axis-aligned views are pinned to the room axes, so the
+/// basis does not depend on the orbit; `Perspective` uses the live camera's
+/// `screen_basis()`.
+fn view_basis(view: View, right: Vec3, up: Vec3) -> (Vec3, Vec3) {
+    match view {
+        View::Front => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+        View::Rear => (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+        View::Top => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+        View::Bottom => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)),
+        View::Perspective => (right, up),
+    }
+}
+
+/// The room axis the current View's **main plane** is perpendicular to: the
+/// axis the camera looks along, reduced to its dominant room axis the same way
+/// the Q and E keys reduce the view depth. The other two room axes lie in the
+/// main plane — the plane the user sees, which in a standard view is the
+/// projection plane (in Front it is the room's back wall).
+pub fn view_depth_axis(view: View, right: Vec3, up: Vec3) -> Axis {
+    let (right, up) = view_basis(view, right, up);
+    // The screen basis is orthonormal, so its cross product is the direction
+    // the camera looks in.
+    dominant_axis_and_sign(up.cross(right)).0
+}
+
 /// The room axis and sign a screen-space direction maps to for the current
 /// view, given the camera's world-space screen basis (right, up).
 ///
@@ -785,13 +878,7 @@ fn set_dimension(panel: &mut Panel, axis: Axis, extent: f64) {
 /// table and the passed vectors are ignored; for `Perspective` the caller
 /// passes the live camera's `screen_basis()`.
 pub fn keyboard_move_axes(view: View, right: Vec3, up: Vec3, dir: KeyboardMove) -> (Axis, f64) {
-    let (right, up) = match view {
-        View::Front => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
-        View::Rear => (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
-        View::Top => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
-        View::Bottom => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)),
-        View::Perspective => (right, up),
-    };
+    let (right, up) = view_basis(view, right, up);
     // The screen basis is orthonormal, so its cross product is the direction
     // the camera looks in: the depth the Q and E keys travel along.
     let forward = up.cross(right);
@@ -812,6 +899,38 @@ pub fn keyboard_move_axes(view: View, right: Vec3, up: Vec3, dir: KeyboardMove) 
             (axis, -sign)
         }
     }
+}
+
+/// The room axis the R command stretches a Panel along in the current View:
+/// the longer of its two stretchable sides, as long as that side lies in the
+/// View's main plane. The thickness never stretches and a locked dimension is
+/// not a candidate, so the answer is `None` when no free side lies in the
+/// main plane (for example when the only unlocked side runs into the screen).
+///
+/// Taking the longer side is what makes the press feel like "stretch the
+/// strip": in the standard views the side the user sees as long is the one
+/// that stays on screen, while the side pointing away from the viewer is
+/// shortened to nothing by the projection (ADR-0014).
+pub fn extend_axis(panel: &Panel, view: View, right: Vec3, up: Vec3) -> Option<Axis> {
+    let depth = view_depth_axis(view, right, up);
+    let mut best: Option<(Axis, f64)> = None;
+    for (axis, extent) in [
+        (panel.axis_for_length(), panel.length),
+        (panel.axis_for_width(), panel.width),
+    ] {
+        if axis == depth || !panel.is_stretchable_along(axis) {
+            continue;
+        }
+        // Strictly longer wins, so a tie keeps the length (the first side).
+        let longer = match best {
+            None => true,
+            Some((_, best_extent)) => extent > best_extent,
+        };
+        if longer {
+            best = Some((axis, extent));
+        }
+    }
+    best.map(|(axis, _)| axis)
 }
 
 /// The axis of the vector's dominant component, with that component's sign.
@@ -1436,6 +1555,153 @@ mod tests {
             "the opposite face is fixed"
         );
         assert_eq!(resized.position.x, 300.0 + 50.0);
+    }
+    // --- extending out to the neighbours (R) ----------------------------
+
+    /// The cabinet with a shelf that leaves a gap on each side: its length is
+    /// 400 mm against a clear opening of 582 mm.
+    fn cabinet_with_gap() -> Vec<Panel> {
+        let mut panels = cabinet();
+        panels[1].length = 400.0;
+        panels
+    }
+
+    #[test]
+    fn extending_reaches_both_perpendicular_neighbours() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panels = cabinet_with_gap();
+        let shelf = &panels[1];
+        let extended = extend_to_limit(shelf, 1, &panels, &room, Axis::X, CollisionMode::Basic)
+            .expect("the shelf has room on both sides");
+        assert!(
+            (extended.length - 582.0).abs() < 1e-6,
+            "the shelf spans the clear opening, got {}",
+            extended.length
+        );
+        assert!((extended.aabb().min.x - 1009.0).abs() < 1e-6);
+        assert!((extended.aabb().max.x - 1591.0).abs() < 1e-6);
+        assert!(
+            (extended.position.x - 1300.0).abs() < 1e-6,
+            "it grows both ways, so the centre stays in the opening"
+        );
+        assert_eq!(extended.width, shelf.width, "the other side is untouched");
+        assert_eq!(extended.thickness, shelf.thickness);
+    }
+
+    #[test]
+    fn an_end_that_already_abuts_a_neighbour_stays_put() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut panels = cabinet_with_gap();
+        // Slide the shelf until its min face touches the left side (1009).
+        panels[1].position.x = 1209.0;
+        let extended =
+            extend_to_limit(&panels[1], 1, &panels, &room, Axis::X, CollisionMode::Basic)
+                .expect("the right side is still reachable");
+        assert!(
+            (extended.aabb().min.x - 1009.0).abs() < 1e-6,
+            "the abutting end does not move"
+        );
+        assert!((extended.aabb().max.x - 1591.0).abs() < 1e-6);
+        assert!((extended.length - 582.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn extending_without_neighbours_stops_at_the_room_walls() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut panel = shelf(1300.0);
+        panel.length = 400.0;
+        let panels = vec![panel.clone()];
+        let extended = extend_to_limit(&panel, 0, &panels, &room, Axis::X, CollisionMode::Basic)
+            .expect("the room walls are the limit");
+        assert_eq!(extended.length, 4000.0, "the panel spans the room");
+        assert_eq!(extended.position.x, 2000.0);
+    }
+
+    #[test]
+    fn advanced_mode_ignores_the_neighbours_and_reaches_the_walls() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let panels = cabinet_with_gap();
+        let basic = extend_to_limit(&panels[1], 1, &panels, &room, Axis::X, CollisionMode::Basic)
+            .expect("a Basic stretch stops at the sides");
+        let advanced = extend_to_limit(
+            &panels[1],
+            1,
+            &panels,
+            &room,
+            Axis::X,
+            CollisionMode::Advanced,
+        )
+        .expect("an Advanced stretch reaches the walls");
+        assert!((basic.length - 582.0).abs() < 1e-6);
+        assert_eq!(advanced.length, 4000.0, "the walls are the only limit");
+    }
+
+    #[test]
+    fn extending_a_locked_dimension_or_the_thickness_is_rejected() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        let mut panels = cabinet_with_gap();
+        panels[1].locks.length = true;
+        assert!(
+            extend_to_limit(&panels[1], 1, &panels, &room, Axis::X, CollisionMode::Basic).is_none(),
+            "a locked dimension does not stretch"
+        );
+        panels[1].locks.length = false;
+        panels[1].locks.thickness = false;
+        assert!(
+            extend_to_limit(&panels[1], 1, &panels, &room, Axis::Z, CollisionMode::Basic).is_none(),
+            "the thickness never stretches, even unlocked"
+        );
+    }
+
+    #[test]
+    fn a_panel_that_already_reaches_its_limits_changes_nothing() {
+        let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
+        // The cabinet's shelf already spans the opening.
+        let panels = cabinet();
+        assert!(
+            extend_to_limit(&panels[1], 1, &panels, &room, Axis::X, CollisionMode::Basic).is_none()
+        );
+    }
+
+    #[test]
+    fn the_extend_axis_lies_in_the_main_plane_of_the_view() {
+        let (right, up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        // Front looks along Y: the shelf's length (X) is in the main plane and
+        // its width runs into the screen.
+        let shelf = shelf(1300.0);
+        assert_eq!(extend_axis(&shelf, View::Front, right, up), Some(Axis::X));
+        // The side panel's length runs up Z and its width along Y, so Front
+        // stretches its height and Top its width.
+        let side = side_panel(1000.0);
+        assert_eq!(extend_axis(&side, View::Front, right, up), Some(Axis::Z));
+        assert_eq!(
+            extend_axis(&side, View::Top, right, up),
+            Some(Axis::Y),
+            "in Top the depth is Z, so the width is the side in the main plane"
+        );
+    }
+
+    #[test]
+    fn the_longer_side_wins_when_both_lie_in_the_main_plane() {
+        let mut panel = Panel::new(Vec3::new(2000.0, 1500.0, 500.0), Orientation::LengthAlongX);
+        panel.length = 400.0;
+        panel.width = 700.0;
+        let (right, up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(extend_axis(&panel, View::Top, right, up), Some(Axis::Y));
+        panel.locks.width = true;
+        assert_eq!(
+            extend_axis(&panel, View::Top, right, up),
+            Some(Axis::X),
+            "a locked long side falls back to the short one"
+        );
+    }
+
+    #[test]
+    fn a_panel_whose_only_free_side_runs_into_the_screen_does_not_stretch() {
+        let mut side = side_panel(1000.0);
+        side.locks.length = true;
+        let (right, up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(extend_axis(&side, View::Front, right, up), None);
     }
     // --- group movement and stretch -------------------------------------
 

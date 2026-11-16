@@ -31,8 +31,8 @@ use pro100r_core::scene::pick::{nearest_face, ActiveSurface};
 use pro100r_core::scene::ContactMode;
 use pro100r_core::theme::{Theme, Tokens};
 use pro100r_engine::movement::{
-    keyboard_move, keyboard_move_axes, move_selection, move_selection_to_limit, move_to_limit,
-    resize_axis, KeyboardMove, KeyboardStep, MoveDirection,
+    extend_axis, extend_to_limit, keyboard_move, keyboard_move_axes, move_selection,
+    move_selection_to_limit, move_to_limit, resize_axis, KeyboardMove, KeyboardStep, MoveDirection,
 };
 use pro100r_engine::{EditKind, Engine};
 
@@ -799,6 +799,47 @@ impl RootView {
         self.refresh_conflicts();
     }
 
+    /// The R command: stretches every selected Panel out to its perpendicular
+    /// neighbours or to the room walls, in the main plane of the current View
+    /// (ADR-0014). Each Panel picks its own long free side, so one press
+    /// stretches a whole run of shelves out to the cabinet's sides. One
+    /// undoable Extend command; a press that reaches no further records
+    /// nothing.
+    pub fn extend_selected(&mut self) {
+        let indices = self.state.selected_indices();
+        if indices.is_empty() {
+            return;
+        }
+        let (right, up) = self.state.camera.screen_basis();
+        let view = self.state.engine.view();
+        let room = self.state.engine.project().room;
+        let mode = self.state.engine.collision_mode();
+        let mut changes = Vec::new();
+        for index in indices {
+            // A hidden Panel is not in the scene, so it is not a target.
+            if self.state.hidden.contains(&index) {
+                continue;
+            }
+            let Some(panel) = self.state.engine.panel(index).cloned() else {
+                continue;
+            };
+            let Some(axis) = extend_axis(&panel, view, right, up) else {
+                continue;
+            };
+            let Some(extended) =
+                extend_to_limit(&panel, index, self.state.engine.panels(), &room, axis, mode)
+            else {
+                continue;
+            };
+            changes.push((index, extended));
+        }
+        if changes.is_empty() {
+            return;
+        }
+        self.state.engine.replace_panels(changes, EditKind::Extend);
+        self.refresh_conflicts();
+    }
+
     /// Toggles Basic/Advanced collision mode. NOT recorded in history.
     pub fn toggle_collision_mode(&mut self) {
         let mode = match self.state.engine.collision_mode() {
@@ -1541,7 +1582,8 @@ impl RootView {
     /// for the arrows and WASD, the view depth for Q (toward the viewer) and E
     /// (away from it) — Shift makes that 10 mm, and Shift+Alt travels to the
     /// limit. Cmd/Ctrl combinations are never movements, so they still reach
-    /// the command shortcuts.
+    /// the command shortcuts. R stretches the selection out to its neighbours
+    /// in the main plane of the View (ADR-0014).
     fn handle_keys(&mut self, ctx: &Context) {
         let typing = ctx.memory(|memory| memory.focused().is_some());
         let events = ctx.input(|i| i.events.clone());
@@ -1604,6 +1646,7 @@ impl RootView {
         }
         match key {
             Key::I => self.toggle_collision_mode(),
+            Key::R => self.extend_selected(),
             Key::Delete | Key::Backspace => self.delete_selected(),
             Key::F11 => self.toggle_fullscreen(),
             Key::Escape => self.escape(),

@@ -6,6 +6,8 @@ use pro100r_core::document::{Group, Panel, Project};
 pub enum EditKind {
     Move,
     Resize,
+    /// A panel stretched out to its neighbours or the room walls (the R key).
+    Extend,
     Properties,
 }
 

@@ -121,6 +121,18 @@ camera-facing face. Dragging a handle moves that one side to the pointer while t
 opposite side stays fixed, so a handle resizes exactly one dimension. A locked
 dimension has no handles. The decision is recorded in ADR-0008.
 
+## Extend panel
+
+The **R** command: stretching the selected Panels out to their perpendicular
+neighbours in the main plane of the current View. Each end travels to the nearest
+Panel standing across it, or to the room wall; an end that already abuts something
+stays put, and in Advanced mode only the walls bound the reach. A Panel stretches
+along its longer stretchable side, so the thickness and a locked dimension never
+stretch. One press is one undoable Command for the whole selection, and a press
+that reaches no further records nothing. The decision is recorded in ADR-0014.
+
+_Avoid_: resize, scale
+
 ## Panel gesture
 
 A pointer interaction that edits the selection: dragging a Panel to move it,
@@ -202,6 +214,14 @@ The engine-level representation of every user-visible edit, including adding, de
 ## View
 
 The camera presentation of the scene: perspective, front, rear, top, or bottom. Changing View is not an editable document action and is not recorded in undo history.
+
+## Main plane
+
+The plane the current View shows: the projection plane of a standard view (in
+Front, the room's back wall) and, in Perspective, the plane of the screen. It is
+perpendicular to the View's depth — the room axis the camera looks along, reduced
+to its dominant axis the way **Q** and **E** reduce it. Keyboard nudges stay in it
+(ADR-0007), and so does the stretch line of an Extend panel (ADR-0014).
 
 ## Depth buffer
 

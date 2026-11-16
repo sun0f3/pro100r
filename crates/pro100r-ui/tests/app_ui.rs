@@ -9,7 +9,7 @@
 mod support;
 
 use egui::{Key, Modifiers, PointerButton, Pos2, Vec2};
-use pro100r_core::document::{Project, Room, View};
+use pro100r_core::document::{Orientation, Panel, Project, Room, View};
 use pro100r_core::geometry::Vec3;
 use pro100r_core::scene::options::SceneOptions;
 use pro100r_core::scene::pick::ActiveSurface;
@@ -1024,6 +1024,150 @@ fn q_and_e_nudge_along_the_view_depth() {
     assert!(
         away.dot(forward) > 0.0,
         "E must move away from the viewer, moved {away:?} along {forward:?}"
+    );
+}
+
+/// A cabinet seen front-on: two 18 mm sides with a 400 mm shelf hanging
+/// between them, the shelf selected. In the Front view the shelf's length runs
+/// across the clear opening, so R has 91 mm to reach on each side (ADR-0014).
+fn cabinet_harness() -> EditorHarness {
+    let mut engine = Engine::new(Project::new(
+        "Cabinet",
+        Room::new(4000.0, 3000.0, 2500.0).unwrap(),
+    ));
+    engine.set_view(View::Front);
+    for panel in [side_panel(1000.0), shelf(1300.0), side_panel(1600.0)] {
+        engine.add_panel(panel);
+    }
+    let mut root = RootView::new(engine);
+    root.state.select_only(1);
+    EditorHarness::new(root)
+}
+
+/// An 18 mm cabinet side: length up Z, thickness along X.
+fn side_panel(x: f64) -> Panel {
+    let mut panel = Panel::new(
+        Vec3::new(x, 1500.0, 350.0),
+        Orientation::LengthAlongZWidthAlongY,
+    );
+    panel.length = 700.0;
+    panel.width = 500.0;
+    panel.thickness = 18.0;
+    panel
+}
+
+/// A 400 mm shelf across X, leaving a 91 mm gap on each side.
+fn shelf(center_x: f64) -> Panel {
+    let mut panel = Panel::new(
+        Vec3::new(center_x, 1500.0, 650.0),
+        Orientation::LengthAlongX,
+    );
+    panel.length = 400.0;
+    panel.width = 500.0;
+    panel.thickness = 18.0;
+    panel
+}
+
+/// R stretches the selected panel out to its perpendicular neighbours in the
+/// main plane of the view, and the whole reach is one undo step.
+#[test]
+fn r_stretches_the_selected_panel_out_to_its_neighbours() {
+    let mut h = cabinet_harness();
+    h.frame();
+    let before = h.app.state.engine.panel(1).unwrap().clone();
+    assert!(
+        (before.length - 400.0).abs() < 1e-6,
+        "fixture: the shelf leaves a gap on each side"
+    );
+
+    h.key(Key::R, Modifiers::NONE);
+    let stretched = h.app.state.engine.panel(1).unwrap();
+    assert!(
+        (stretched.length - 582.0).abs() < 1e-6,
+        "R spans the clear opening, got {}",
+        stretched.length
+    );
+    assert!((stretched.aabb().min.x - 1009.0).abs() < 1e-6);
+    assert!((stretched.aabb().max.x - 1591.0).abs() < 1e-6);
+    assert_eq!(stretched.width, before.width, "the other side is untouched");
+
+    h.app.undo();
+    h.frame();
+    assert_eq!(
+        h.app.state.engine.panel(1).unwrap(),
+        &before,
+        "the whole reach is one undo step"
+    );
+}
+
+/// A press that reaches no further records nothing, so holding R does not fill
+/// the undo history with empty commands.
+#[test]
+fn r_against_the_neighbours_records_nothing() {
+    let mut h = cabinet_harness();
+    h.key(Key::R, Modifiers::NONE);
+    h.key(Key::R, Modifiers::NONE);
+    h.app.undo();
+    h.frame();
+    assert!(
+        (h.app.state.engine.panel(1).unwrap().length - 400.0).abs() < 1e-6,
+        "the second press must not add an undo step"
+    );
+}
+
+/// One press stretches every selected panel to its own neighbours, in one undo
+/// step: the tool exists to fix a run of shelves at once.
+#[test]
+fn r_stretches_every_selected_panel_in_one_step() {
+    let mut h = cabinet_harness();
+    let mut second = shelf(1300.0);
+    second.position.z = 300.0;
+    let second_index = h.app.state.engine.add_panel(second);
+    h.app.state.select_only(1);
+    h.app.state.toggle_selection(second_index);
+    h.frame();
+    assert_eq!(h.app.state.selection_count(), 2, "fixture: two shelves");
+
+    h.key(Key::R, Modifiers::NONE);
+    for index in [1, second_index] {
+        let shelf = h.app.state.engine.panel(index).unwrap();
+        assert!(
+            (shelf.length - 582.0).abs() < 1e-6,
+            "panel {index} spans the opening, got {}",
+            shelf.length
+        );
+    }
+    h.app.undo();
+    h.frame();
+    for index in [1, second_index] {
+        assert!(
+            (h.app.state.engine.panel(index).unwrap().length - 400.0).abs() < 1e-6,
+            "one undo restores panel {index}"
+        );
+    }
+}
+
+/// The command table makes Extend Panel reachable without the keyboard: the
+/// ribbon button dispatches it, and the panel's right-click menu offers it.
+#[test]
+fn the_ribbon_and_the_panel_menu_offer_extend() {
+    let mut h = cabinet_harness();
+    h.frame();
+    assert!(h.has("ribbon-panel.extend"), "the ribbon names the command");
+    h.click("ribbon-panel.extend");
+    assert!(
+        (h.app.state.engine.panel(1).unwrap().length - 582.0).abs() < 1e-6,
+        "the ribbon button stretches the selection"
+    );
+
+    let mut h = harness_with_panel();
+    h.app.state.select_only(0);
+    h.frame();
+    let center = h.app.state.engine.panel(0).unwrap().aabb().center();
+    h.right_click_at(screen_of(&h, center));
+    assert!(
+        h.has("context-extend-panel"),
+        "the panel menu offers Extend to Neighbours"
     );
 }
 

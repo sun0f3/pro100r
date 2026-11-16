@@ -21,6 +21,7 @@ enum Action {
     ShowAll,
     Group,
     Ungroup,
+    Extend,
 }
 
 /// Paints the open context menu, if any, and applies the picked row.
@@ -82,6 +83,18 @@ pub fn show(root: &mut RootView, ui: &mut Ui) {
                     action = Some(Action::Ungroup);
                 }
                 widgets::menu_separator(ui);
+                if widgets::menu_row(
+                    ui,
+                    "context-extend-panel",
+                    "Extend to Neighbours",
+                    "R",
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    action = Some(Action::Extend);
+                }
                 let label = if indices.len() == 1 {
                     "Hide Temporarily".to_string()
                 } else {
@@ -135,6 +148,7 @@ pub fn show(root: &mut RootView, ui: &mut Ui) {
             Action::Ungroup => {
                 root.ungroup_selected();
             }
+            Action::Extend => root.extend_selected(),
         }
         root.close_context_menu();
         return;
