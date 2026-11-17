@@ -5,8 +5,8 @@
 //! themselves: a new look is a change here, not in every component.
 
 use egui::{
-    Align2, Button, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Shape, Stroke,
-    TextEdit, Ui, Vec2,
+    Align2, Button, Color32, CornerRadius, FontId, Pos2, Rect, Response, RichText, Sense, Shape,
+    Stroke, TextEdit, Ui, Vec2,
 };
 use pro100r_core::theme::Tokens;
 
@@ -626,6 +626,275 @@ pub fn tree_row(
             FontId::proportional(t.font_label),
             colour,
         );
+    }
+    registry::publish(id, rect);
+    response
+}
+
+// ---- Modes ---------------------------------------------------------------
+
+/// The widths of a table's columns, as fractions of the row, in the order the
+/// parts list fills them: name, length, width, thickness, count, area.
+const TABLE_COLUMNS: [f32; 6] = [0.34, 0.12, 0.12, 0.12, 0.12, 0.18];
+
+/// The rectangle of one column inside a row.
+fn column_rect(rect: Rect, index: usize) -> Rect {
+    let start: f32 = TABLE_COLUMNS.iter().take(index).sum();
+    let width = TABLE_COLUMNS[index];
+    Rect::from_min_size(
+        Pos2::new(rect.left() + rect.width() * start, rect.top()),
+        Vec2::new(rect.width() * width, rect.height()),
+    )
+}
+
+/// A small chip (Current / Available / Planned), drawn with its right edge at
+/// `right` and vertically centred on it.
+pub fn badge(ui: &Ui, right: Pos2, label: &str, emphasised: bool) -> Rect {
+    let t = Tokens::get();
+    let text = label.to_uppercase();
+    let colour = if emphasised { accent() } else { ink_muted() };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text, FontId::proportional(t.font_micro), colour);
+    let size = Vec2::new(
+        galley.size().x + t.space_2 * 2.0,
+        t.font_micro + t.space_1 * 2.0,
+    );
+    let rect = Rect::from_min_size(Pos2::new(right.x - size.x, right.y - size.y / 2.0), size);
+    if ui.is_rect_visible(rect) {
+        let fill = if emphasised {
+            rgb(t.active)
+        } else {
+            rgb(t.field)
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(t.radius_sm as u8), fill);
+        if !emphasised {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(t.radius_sm as u8),
+                Stroke::new(1.0_f32, rgb(t.border)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        ui.painter().galley(
+            Pos2::new(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            colour,
+        );
+    }
+    rect
+}
+
+/// The mode block at the ribbon's left edge: the current mode's name, the
+/// "Mode" caption and a chevron. Painted straight into `rect`, so it spans the
+/// whole ribbon band.
+pub fn mode_block(
+    ui: &mut Ui,
+    id: &str,
+    rect: Rect,
+    name: &str,
+    caption: &str,
+    enabled: bool,
+) -> Response {
+    let t = Tokens::get();
+    let response = ui.interact(rect, egui::Id::new(id), Sense::click());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, rgb(t.panel));
+        if response.hovered() && enabled {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, rgb(t.raised));
+        }
+        ui.painter().vline(
+            rect.right() - 0.5,
+            rect.y_range(),
+            Stroke::new(1.0_f32, rgb(t.border)),
+        );
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0_f32, rgb(t.border)),
+        );
+        let name_colour = if enabled { rgb(t.ink) } else { ink_muted() };
+        ui.painter().text(
+            Pos2::new(rect.left() + t.space_3, rect.center().y - t.space_1),
+            Align2::LEFT_BOTTOM,
+            name,
+            FontId::proportional(t.font_title),
+            name_colour,
+        );
+        let caption_galley = ui.painter().layout_no_wrap(
+            caption.to_string(),
+            FontId::proportional(t.font_small),
+            ink_muted(),
+        );
+        let caption_left = rect.left() + t.space_3;
+        let caption_top = rect.center().y + t.space_1;
+        let caption_width = caption_galley.size().x;
+        ui.painter().galley(
+            Pos2::new(caption_left, caption_top),
+            caption_galley,
+            ink_muted(),
+        );
+        // A chevron after the caption, drawn rather than taken from a font.
+        let centre = Pos2::new(
+            caption_left + caption_width + t.space_2,
+            caption_top + t.font_small * 0.55,
+        );
+        let arm = t.space_1;
+        ui.painter().add(Shape::line(
+            vec![
+                Pos2::new(centre.x - arm, centre.y - arm / 2.0),
+                Pos2::new(centre.x, centre.y + arm / 2.0),
+                Pos2::new(centre.x + arm, centre.y - arm / 2.0),
+            ],
+            Stroke::new(1.2_f32, ink_muted()),
+        ));
+    }
+    registry::publish(id, rect);
+    response
+}
+
+/// One row of the mode dropdown: the mode's name and a badge, its one-line
+/// description and the tabs it brings.
+pub fn mode_row(
+    ui: &mut Ui,
+    id: &str,
+    name: &str,
+    description: &str,
+    tabs: &str,
+    current: bool,
+    enabled: bool,
+) -> Response {
+    let t = Tokens::get();
+    let height = t.control_h * 3.0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if current {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(t.radius_sm as u8), rgb(t.active));
+        } else if response.hovered() && enabled {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(t.radius_sm as u8), rgb(t.raised));
+        }
+        let name_colour = if enabled || current {
+            rgb(t.ink)
+        } else {
+            ink_muted()
+        };
+        ui.painter().text(
+            Pos2::new(rect.left() + t.space_2, rect.top() + t.space_1),
+            Align2::LEFT_TOP,
+            name,
+            FontId::proportional(t.font_title),
+            name_colour,
+        );
+        let badge_label = if current {
+            "Current"
+        } else if enabled {
+            "Available"
+        } else {
+            "Planned"
+        };
+        badge(
+            ui,
+            Pos2::new(
+                rect.right() - t.space_2,
+                rect.top() + t.space_2 + t.font_micro / 2.0,
+            ),
+            badge_label,
+            current,
+        );
+        ui.painter().text(
+            Pos2::new(
+                rect.left() + t.space_2,
+                rect.top() + t.control_h + t.space_1,
+            ),
+            Align2::LEFT_TOP,
+            description,
+            FontId::proportional(t.font_small),
+            ink_muted(),
+        );
+        ui.painter().text(
+            Pos2::new(
+                rect.left() + t.space_2,
+                rect.top() + t.control_h * 2.0 + t.space_1,
+            ),
+            Align2::LEFT_TOP,
+            tabs,
+            FontId::proportional(t.font_micro),
+            ink_muted(),
+        );
+    }
+    registry::publish(id, rect);
+    response
+}
+
+/// The caption row of a table: one label per column, in `TABLE_COLUMNS` order.
+pub fn table_header(ui: &mut Ui, cells: &[(&str, Align2)]) {
+    let t = Tokens::get();
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), t.control_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        for (index, (label, align)) in cells.iter().enumerate() {
+            let column = column_rect(rect, index);
+            let x = if *align == Align2::RIGHT_CENTER {
+                column.right() - t.space_2
+            } else {
+                column.left() + t.space_2
+            };
+            ui.painter().text(
+                Pos2::new(x, column.center().y),
+                *align,
+                label.to_uppercase(),
+                FontId::proportional(t.font_micro),
+                ink_muted(),
+            );
+        }
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0_f32, rgb(t.border)),
+        );
+    }
+}
+
+/// One row of a table: one cell per column, right-aligned for numbers.
+pub fn table_row(ui: &mut Ui, id: &str, cells: &[(String, Align2)], selected: bool) -> Response {
+    let t = Tokens::get();
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), t.control_h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if selected {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(t.radius_sm as u8),
+                rgb(t.accent_soft),
+            );
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(t.radius_sm as u8), rgb(t.raised));
+        }
+        for (index, (label, align)) in cells.iter().enumerate() {
+            let column = column_rect(rect, index);
+            let x = if *align == Align2::RIGHT_CENTER {
+                column.right() - t.space_2
+            } else {
+                column.left() + t.space_2
+            };
+            ui.painter().text(
+                Pos2::new(x, column.center().y),
+                *align,
+                label,
+                FontId::proportional(t.font_small),
+                if selected { accent() } else { ink() },
+            );
+        }
     }
     registry::publish(id, rect);
     response

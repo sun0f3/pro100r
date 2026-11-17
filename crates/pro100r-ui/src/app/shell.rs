@@ -39,8 +39,8 @@ use pro100r_engine::{EditKind, Engine};
 use crate::app::viewport::{DragSource, Gesture, ResizeHandle};
 use crate::app::{
     command_manager, context_menu, feature_manager, files, group_settings, heads_up, inspector,
-    menu_bar, property_manager, status_bar, viewport, AppState, ContextTarget, GroupSettingsState,
-    PanelSettingsState, SaveAsState, ToolbarTab,
+    menu_bar, parts_list, property_manager, status_bar, viewport, AppState, ContextTarget,
+    GroupSettingsState, Mode, PanelSettingsState, SaveAsState, ToolbarTab,
 };
 use crate::ui_kit::{frame, registry, widgets, Surface};
 
@@ -64,6 +64,10 @@ pub struct Chrome {
     pub viewport: Rect,
     pub app_bar: Rect,
     pub ribbon: Rect,
+    /// The ribbon minus the mode block: where the tabs and their tools go.
+    pub ribbon_content: Rect,
+    /// The area between the ribbon and the status bar: the screen's centre.
+    pub content: Rect,
     pub feature: Rect,
     pub status: Rect,
     pub heads_up: Rect,
@@ -85,6 +89,8 @@ impl Chrome {
             return Self {
                 screen,
                 viewport: screen,
+                ribbon_content: Rect::ZERO,
+                content: screen,
                 app_bar: Rect::ZERO,
                 ribbon: Rect::ZERO,
                 feature: Rect::ZERO,
@@ -107,7 +113,17 @@ impl Chrome {
         );
         let content_top = ribbon.bottom();
         let content_bottom = status.top();
-        let feature = if state.show_feature_manager {
+        let content = Rect::from_min_max(
+            egui::pos2(screen.left(), content_top),
+            egui::pos2(screen.right(), content_bottom),
+        );
+        let ribbon_content = Rect::from_min_size(
+            egui::pos2(ribbon.left() + t.mode_block_w, ribbon.top()),
+            egui::vec2((ribbon.width() - t.mode_block_w).max(0.0), ribbon.height()),
+        );
+        // The dockers belong to Design; List and Cutting own the whole centre.
+        let design = state.mode == Mode::Design;
+        let feature = if design && state.show_feature_manager {
             Rect::from_min_max(
                 egui::pos2(screen.left(), content_top),
                 egui::pos2(screen.left() + t.feature_w, content_bottom),
@@ -115,7 +131,7 @@ impl Chrome {
         } else {
             Rect::ZERO
         };
-        let inspector_visible = state.show_inspector && screen.width() >= 1180.0;
+        let inspector_visible = design && state.show_inspector && screen.width() >= 1180.0;
         let inspector = if inspector_visible {
             Rect::from_min_max(
                 egui::pos2(screen.right() - t.inspector_w, content_top),
@@ -131,13 +147,17 @@ impl Chrome {
         } else {
             inspector.left()
         };
-        let heads_up = Rect::from_min_size(
-            egui::pos2(
-                heads_up_right - heads_up_width - t.space_2,
-                content_top + t.space_2,
-            ),
-            egui::vec2(heads_up_width, heads_up_height),
-        );
+        let heads_up = if design {
+            Rect::from_min_size(
+                egui::pos2(
+                    heads_up_right - heads_up_width - t.space_2,
+                    content_top + t.space_2,
+                ),
+                egui::vec2(heads_up_width, heads_up_height),
+            )
+        } else {
+            Rect::ZERO
+        };
         // The align card belongs to the viewport: when the FeatureManager is
         // docked, the card starts to its right instead of covering the tree
         // (and with it the selected group's row).
@@ -146,13 +166,19 @@ impl Chrome {
         } else {
             feature.right() + t.space_2
         };
-        let align = Rect::from_min_size(
-            egui::pos2(align_left, content_top + t.space_2),
-            egui::vec2(148.0, 104.0),
-        );
+        let align = if design {
+            Rect::from_min_size(
+                egui::pos2(align_left, content_top + t.space_2),
+                egui::vec2(148.0, 104.0),
+            )
+        } else {
+            Rect::ZERO
+        };
         Self {
             screen,
             viewport: screen,
+            ribbon_content,
+            content,
             app_bar,
             ribbon,
             feature,
@@ -160,7 +186,7 @@ impl Chrome {
             heads_up,
             inspector,
             align,
-            align_visible: state.selection_count() > 1,
+            align_visible: design && state.selection_count() > 1,
             dockers_visible: true,
         }
     }
@@ -272,6 +298,12 @@ impl RootView {
                 conflicts,
                 shift_held: false,
                 toolbar_tab: ToolbarTab::Model,
+                mode: Mode::Design,
+                mode_menu_open: false,
+                parts_filter: String::new(),
+                collapsed_stocks: std::collections::BTreeSet::new(),
+                reset_scroll: false,
+                parts_summary: None,
                 show_shadows: false,
                 contact_mode: ContactMode::Selected,
                 show_feature_manager: true,
@@ -355,28 +387,34 @@ impl RootView {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                viewport::show(
-                    self,
-                    ui,
-                    viewport::ViewportInput {
-                        rect: chrome.viewport,
-                        blocked: &blocked,
-                        modal_open: dialog_open,
-                        heads_up: chrome.heads_up,
-                    },
-                );
+                if self.state.mode == Mode::Design {
+                    viewport::show(
+                        self,
+                        ui,
+                        viewport::ViewportInput {
+                            rect: chrome.viewport,
+                            blocked: &blocked,
+                            modal_open: dialog_open,
+                            heads_up: chrome.heads_up,
+                        },
+                    );
+                }
                 if chrome.dockers_visible {
                     menu_bar::show(self, ui, &chrome);
                     command_manager::show(self, ui, &chrome);
-                    feature_manager::show(self, ui, &chrome);
-                    inspector::show(self, ui, &chrome);
-                    heads_up::show(self, ui, &chrome);
-                    status_bar::show(self, ui, &chrome);
-                    if self.state.selection_count() > 1 {
-                        align_docker(self, ui, chrome.align);
+                    if self.state.mode == Mode::Design {
+                        feature_manager::show(self, ui, &chrome);
+                        inspector::show(self, ui, &chrome);
+                        heads_up::show(self, ui, &chrome);
+                        if self.state.selection_count() > 1 {
+                            align_docker(self, ui, chrome.align);
+                        }
+                        context_menu::show(self, ui);
+                    } else if self.state.mode == Mode::List {
+                        parts_list::show(self, ui, chrome.content);
                     }
+                    status_bar::show(self, ui, &chrome);
                 }
-                context_menu::show(self, ui);
             });
 
         if self.state.settings.is_some() {
@@ -854,6 +892,9 @@ impl RootView {
     /// Every stored index above the deleted one shifts down, so the
     /// multi-selection is remapped instead of keeping stale indices.
     pub fn delete_selected(&mut self) {
+        if !self.editing_allowed() {
+            return;
+        }
         if self.selected_group().is_some() {
             let indices = self.state.selected_indices();
             self.delete_selected_panels(&indices);
@@ -895,6 +936,9 @@ impl RootView {
 
     /// Undo the last edit.
     pub fn undo(&mut self) {
+        if !self.editing_allowed() {
+            return;
+        }
         if self.state.engine.undo() {
             self.refresh_conflicts();
             self.prune_hidden();
@@ -904,6 +948,9 @@ impl RootView {
 
     /// Redo the last undone edit.
     pub fn redo(&mut self) {
+        if !self.editing_allowed() {
+            return;
+        }
         if self.state.engine.redo() {
             self.refresh_conflicts();
             self.prune_hidden();
@@ -1128,6 +1175,37 @@ impl RootView {
     }
 
     /// Switches the CommandManager tab.
+    /// Switches the workbench's mode. Presentation state: the document, its
+    /// history and the selection stay exactly as they were.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.state.mode == mode {
+            return;
+        }
+        self.close_context_menu();
+        self.state.mode_menu_open = false;
+        self.interaction = Gesture::None;
+        self.hover = None;
+        self.state.reset_scroll = true;
+        self.state.mode = mode;
+    }
+
+    /// Whether the mode switcher is frozen. A dialog or a live pointer gesture
+    /// owns the window, so switching the whole screen under it would strand
+    /// both.
+    pub fn mode_locked(&self) -> bool {
+        self.state.settings.is_some()
+            || self.state.group_settings.is_some()
+            || self.state.save_as.is_some()
+            || self.state.open_dialog
+            || !matches!(self.interaction, Gesture::None)
+    }
+
+    /// Whether the document may be edited right now. Only Design edits; the
+    /// other modes show the project.
+    pub fn editing_allowed(&self) -> bool {
+        self.state.mode == Mode::Design
+    }
+
     pub fn set_toolbar_tab(&mut self, tab: ToolbarTab) {
         self.state.toolbar_tab = tab;
     }
@@ -1586,6 +1664,19 @@ impl RootView {
     /// in the main plane of the View (ADR-0014).
     fn handle_keys(&mut self, ctx: &Context) {
         let typing = ctx.memory(|memory| memory.focused().is_some());
+        if self.state.mode != Mode::Design {
+            // Outside Design the keyboard only dismisses things: the mode
+            // dropdown and fullscreen. Nudges, delete and undo belong to the
+            // editor, and the editor is the Design mode.
+            if !typing && ctx.input(|input| input.key_pressed(Key::Escape)) {
+                if self.state.mode_menu_open {
+                    self.state.mode_menu_open = false;
+                } else if self.state.fullscreen {
+                    self.toggle_fullscreen();
+                }
+            }
+            return;
+        }
         let events = ctx.input(|i| i.events.clone());
         for event in events {
             let egui::Event::Key {

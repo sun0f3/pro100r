@@ -9,7 +9,7 @@ use pro100r_core::scene::{ContactMode, GRID_STEP_MM};
 use pro100r_core::theme::Tokens;
 
 use crate::app::shell::{Chrome, RootView};
-use crate::app::AppState;
+use crate::app::{AppState, Mode};
 use crate::ui_kit::{accent, frame, rgb, Surface};
 
 /// The status bar's label for a view.
@@ -66,34 +66,88 @@ pub fn panel_status_text(panel: &Panel) -> String {
     text
 }
 
-/// The text the status bar shows.
+/// The status bar's parts, in the order they are drawn: the text and the
+/// colour. One function feeds both the painted bar and [`status_text`], so the
+/// screen and any test reading the text can never disagree about the mode.
+pub fn segments(state: &AppState) -> Vec<(String, Color32)> {
+    let tokens = Tokens::get();
+    match state.mode {
+        Mode::Design => design_segments(state, &tokens),
+        Mode::List => vec![(
+            match state.parts_summary {
+                Some(summary) if summary.visible > 0 => format!(
+                    "{} parts · {} stock · {:.2} m²",
+                    summary.visible, summary.groups, summary.area_m2
+                ),
+                _ => "No panels yet".to_string(),
+            },
+            rgb(tokens.ink_dim),
+        )],
+        Mode::Cutting => vec![(
+            "Cutting plan is not ready".to_string(),
+            rgb(tokens.ink_muted),
+        )],
+    }
+}
+
+/// The status bar's text: its segments, joined. Tests and the window title read
+/// this instead of walking the state again.
 pub fn status_text(state: &AppState) -> String {
+    segments(state)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// The Design mode's readout: view, collision mode, conflicts, contacts,
+/// selection and the primary panel.
+fn design_segments(state: &AppState, tokens: &Tokens) -> Vec<(String, Color32)> {
     let selection = state.selected_indices();
     let contacts = contact_patches(state.engine.project())
         .iter()
         .filter(|patch| state.contact_mode.shows(patch, &selection))
         .count();
-    let mut text = format!(
-        "{} | {} | Conflicts: {} | Contacts: {} ({})",
-        view_label(state.engine.view()),
-        mode_label(state.engine.collision_mode()),
-        state.conflicts.conflicting.len(),
-        contacts,
-        contact_mode_label(state.contact_mode),
-    );
-    let indices = state.selected_indices();
-    if indices.len() > 1 {
-        text.push_str(&format!(" | Selected: {}", indices.len()));
+    let conflicts = state.conflicts.conflicting.len();
+    let mut parts: Vec<(String, Color32)> = vec![
+        (view_label(state.engine.view()).to_string(), rgb(tokens.ink)),
+        (
+            mode_label(state.engine.collision_mode()).to_string(),
+            rgb(tokens.ink_muted),
+        ),
+        (
+            format!("Conflicts: {conflicts}"),
+            if conflicts == 0 {
+                rgb(tokens.success)
+            } else {
+                rgb(tokens.danger)
+            },
+        ),
+        (
+            format!(
+                "Contacts: {contacts} ({})",
+                contact_mode_label(state.contact_mode)
+            ),
+            rgb(tokens.ink_muted),
+        ),
+    ];
+    if selection.len() > 1 {
+        parts.push((
+            format!("Selected: {}", selection.len()),
+            rgb(tokens.ink_dim),
+        ));
     }
     if !state.hidden.is_empty() {
-        text.push_str(&format!(" | Hidden: {}", state.hidden.len()));
+        parts.push((
+            format!("Hidden: {}", state.hidden.len()),
+            rgb(tokens.warning),
+        ));
     }
-    let primary = state.selected.or_else(|| indices.last().copied());
+    let primary = state.selected.or_else(|| selection.last().copied());
     if let Some(panel) = primary.and_then(|index| state.engine.panel(index)) {
-        text.push_str(" | ");
-        text.push_str(&panel_status_text(panel));
+        parts.push((panel_status_text(panel), rgb(tokens.ink)));
     }
-    text
+    parts
 }
 
 /// Paints the status bar.
@@ -104,51 +158,7 @@ pub fn show(root: &mut RootView, ui: &mut Ui, chrome: &Chrome) {
             ui.add_space(tokens.space_2);
             ui.spacing_mut().item_spacing.x = tokens.space_1;
             let state = &root.state;
-            let selection = state.selected_indices();
-            let contacts = contact_patches(state.engine.project())
-                .iter()
-                .filter(|patch| state.contact_mode.shows(patch, &selection))
-                .count();
-            let conflicts = state.conflicts.conflicting.len();
-
-            let mut parts: Vec<(String, Color32)> = vec![
-                (view_label(state.engine.view()).to_string(), rgb(tokens.ink)),
-                (
-                    mode_label(state.engine.collision_mode()).to_string(),
-                    rgb(tokens.ink_muted),
-                ),
-                (
-                    format!("Conflicts: {conflicts}"),
-                    if conflicts == 0 {
-                        rgb(tokens.success)
-                    } else {
-                        rgb(tokens.danger)
-                    },
-                ),
-                (
-                    format!(
-                        "Contacts: {contacts} ({})",
-                        contact_mode_label(state.contact_mode)
-                    ),
-                    rgb(tokens.ink_muted),
-                ),
-            ];
-            if selection.len() > 1 {
-                parts.push((
-                    format!("Selected: {}", selection.len()),
-                    rgb(tokens.ink_dim),
-                ));
-            }
-            if !state.hidden.is_empty() {
-                parts.push((
-                    format!("Hidden: {}", state.hidden.len()),
-                    rgb(tokens.warning),
-                ));
-            }
-            let primary = state.selected.or_else(|| selection.last().copied());
-            if let Some(panel) = primary.and_then(|index| state.engine.panel(index)) {
-                parts.push((panel_status_text(panel), rgb(tokens.ink)));
-            }
+            let parts = segments(state);
 
             for (index, (text, colour)) in parts.iter().enumerate() {
                 if index > 0 {
@@ -170,23 +180,25 @@ pub fn show(root: &mut RootView, ui: &mut Ui, chrome: &Chrome) {
                         .color(rgb(tokens.warning)),
                 );
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(tokens.space_2);
-                let room = &state.engine.project().room;
-                let fit = Camera::for_view_in(
-                    state.engine.view(),
-                    room,
-                    chrome.viewport_size(),
-                    chrome.insets(),
-                )
-                .distance;
-                let zoom = (fit / state.camera.distance * 100.0).clamp(1.0, 999.0);
-                metric(ui, &tokens, &format!("Zoom {zoom:.0}%"));
-                separator(ui, &tokens);
-                metric(ui, &tokens, "Units mm");
-                separator(ui, &tokens);
-                metric(ui, &tokens, &format!("Grid {GRID_STEP_MM:.0} mm"));
-            });
+            if state.mode == Mode::Design {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(tokens.space_2);
+                    let room = &state.engine.project().room;
+                    let fit = Camera::for_view_in(
+                        state.engine.view(),
+                        room,
+                        chrome.viewport_size(),
+                        chrome.insets(),
+                    )
+                    .distance;
+                    let zoom = (fit / state.camera.distance * 100.0).clamp(1.0, 999.0);
+                    metric(ui, &tokens, &format!("Zoom {zoom:.0}%"));
+                    separator(ui, &tokens);
+                    metric(ui, &tokens, "Units mm");
+                    separator(ui, &tokens);
+                    metric(ui, &tokens, &format!("Grid {GRID_STEP_MM:.0} mm"));
+                });
+            }
         });
     });
     ui.painter().hline(

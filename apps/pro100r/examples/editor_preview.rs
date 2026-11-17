@@ -58,6 +58,8 @@ fn sample() -> RootView {
         Ok("settings") => root.open_settings(),
         Ok("menu") => root.state.open_menu = Some(0),
         Ok("fullscreen") => root.toggle_fullscreen(),
+        Ok("list") => root.set_mode(pro100r_ui::app::Mode::List),
+        Ok("mode-menu") => root.state.mode_menu_open = true,
         _ => {}
     }
     root

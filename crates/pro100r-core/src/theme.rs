@@ -116,6 +116,10 @@ pub struct Tokens {
     pub inspector_w: f32,
     /// The height of a Docker's row of controls.
     pub docker_h: f32,
+    /// The width of the mode block at the ribbon's left edge.
+    pub mode_block_w: f32,
+    /// The width of the mode switcher's dropdown.
+    pub mode_menu_w: f32,
 }
 
 impl Tokens {
@@ -165,6 +169,8 @@ impl Tokens {
         feature_w: 288.0,
         inspector_w: 320.0,
         docker_h: 32.0,
+        mode_block_w: 148.0,
+        mode_menu_w: 420.0,
     };
 
     /// The light palette: the same roles on paper.
@@ -213,6 +219,8 @@ impl Tokens {
         feature_w: 288.0,
         inspector_w: 320.0,
         docker_h: 32.0,
+        mode_block_w: 148.0,
+        mode_menu_w: 420.0,
     };
 
     /// The active palette. A thread-local (as in SolidCraft) keeps the

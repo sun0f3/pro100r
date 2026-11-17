@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use egui::Pos2;
 use pro100r_core::collision::EngineConflictReport;
 use pro100r_core::document::GroupId;
+use pro100r_core::report::{PartsSummary, StockKey};
 use pro100r_core::scene::camera::Camera;
 use pro100r_core::scene::ContactMode;
 use pro100r_engine::Engine;
@@ -25,6 +26,8 @@ pub mod group_settings;
 pub mod heads_up;
 pub mod inspector;
 pub mod menu_bar;
+pub mod mode_switcher;
+pub mod parts_list;
 pub mod property_manager;
 pub mod shell;
 pub mod startup;
@@ -33,6 +36,56 @@ pub mod viewport;
 
 pub use shell::RootView;
 pub use startup::StartupView;
+
+/// The workbench's mode: a full-screen composition over one shared document.
+///
+/// A mode replaces the ribbon's tabs, the centre of the window and the status
+/// bar. The project, its history and the selection are shared, and the mode
+/// itself is presentation state: it is neither saved nor undoable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Design,
+    List,
+    Cutting,
+}
+
+impl Mode {
+    /// Every mode, in the order the switcher lists them.
+    pub const ALL: [Mode; 3] = [Mode::Design, Mode::List, Mode::Cutting];
+
+    /// The mode's name in the switcher.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Design => "Design",
+            Mode::List => "List",
+            Mode::Cutting => "Cutting",
+        }
+    }
+
+    /// One line about what the mode is for, shown under its name.
+    pub fn description(self) -> &'static str {
+        match self {
+            Mode::Design => "Sketch, model and inspect",
+            Mode::List => "Every part, grouped by material",
+            Mode::Cutting => "Sheets, the plan and the waste",
+        }
+    }
+
+    /// The ribbon tabs the mode has, as the switcher lists them.
+    pub fn tabs(self) -> &'static str {
+        match self {
+            Mode::Design => "Model · View",
+            Mode::List | Mode::Cutting => "—",
+        }
+    }
+
+    /// Whether the mode can be entered. A mode without its screen yet is
+    /// listed but not pickable.
+    pub fn available(self) -> bool {
+        !matches!(self, Mode::Cutting)
+    }
+}
 
 /// The CommandManager's active tab on the Design mode. The other modes have no
 /// tabs of their own yet.
@@ -94,6 +147,19 @@ pub struct AppState {
     pub shift_held: bool,
     /// The CommandManager's active tab.
     pub toolbar_tab: ToolbarTab,
+    /// The workbench's active mode. Presentation state only.
+    pub mode: Mode,
+    /// True while the mode dropdown is open.
+    pub mode_menu_open: bool,
+    /// The List screen's name filter.
+    pub parts_filter: String,
+    /// The List screen's collapsed stock groups. Presentation state only.
+    pub collapsed_stocks: BTreeSet<StockKey>,
+    /// Set when the mode changes: the next painted screen starts at the top.
+    pub reset_scroll: bool,
+    /// The numbers the status bar shows in the List mode, published by the
+    /// screen each frame so it never walks the report twice.
+    pub parts_summary: Option<PartsSummary>,
     /// Scene setting: draw the selected panel's shadow. Presentation state
     /// only — not persisted, not undoable.
     pub show_shadows: bool,
@@ -131,6 +197,13 @@ impl AppState {
     pub fn select_only(&mut self, index: usize) {
         self.selected = Some(index);
         self.multi_selected = vec![index];
+    }
+
+    /// Selects every panel of `indices`: the first one becomes primary, and
+    /// the rest join the multi-selection. An empty slice clears the selection.
+    pub fn select_many(&mut self, indices: &[usize]) {
+        self.multi_selected = indices.to_vec();
+        self.selected = indices.first().copied();
     }
 
     /// Clears every selected panel.

@@ -69,6 +69,28 @@ pub enum Group {
 }
 
 impl CommandId {
+    /// Whether the command changes the panels or the history. The List and
+    /// Cutting screens show the project, so these commands only run on the
+    /// Design mode.
+    pub fn edits_document(self) -> bool {
+        matches!(
+            self,
+            CommandId::EditUndo
+                | CommandId::EditRedo
+                | CommandId::EditDelete
+                | CommandId::GroupPanels
+                | CommandId::UngroupPanels
+                | CommandId::PanelAdd
+                | CommandId::PanelExtend
+                | CommandId::MoveForward
+                | CommandId::MoveBackward
+                | CommandId::MoveLeft
+                | CommandId::MoveRight
+                | CommandId::MoveUp
+                | CommandId::MoveDown
+        )
+    }
+
     /// Every command, in menu order.
     pub const ALL: &'static [CommandId] = &[
         CommandId::FileNew,
@@ -244,6 +266,9 @@ impl CommandId {
 /// Whether a command can run in `state`. A disabled command stays visible and
 /// explains itself through the menu's greyed row.
 pub fn enabled(command: CommandId, state: &AppState) -> bool {
+    if command.edits_document() && state.mode != crate::app::Mode::Design {
+        return false;
+    }
     match command {
         CommandId::EditUndo => state.engine.can_undo(),
         CommandId::EditRedo => state.engine.can_redo(),
@@ -293,6 +318,11 @@ pub fn checked(command: CommandId, state: &AppState) -> bool {
 
 /// Runs a command through the editor's actions.
 pub fn run(command: CommandId, root: &mut RootView) -> bool {
+    if !enabled(command, &root.state) {
+        // A command the mode disables does nothing when it is reached through
+        // a stale menu or a shortcut, instead of editing behind the screen.
+        return false;
+    }
     match command {
         CommandId::FileNew => root.request_new(),
         CommandId::FileOpen => root.begin_open(),
@@ -435,6 +465,15 @@ pub const RIBBON: &[RibbonTab] = &[
         ],
     },
 ];
+
+/// The ribbon tabs of `mode`. Only Design has tabs so far; the other modes
+/// keep the switcher and leave the band empty rather than invent commands.
+pub fn ribbon(mode: crate::app::Mode) -> &'static [RibbonTab] {
+    match mode {
+        crate::app::Mode::Design => RIBBON,
+        crate::app::Mode::List | crate::app::Mode::Cutting => &[],
+    }
+}
 
 /// The menu bar's menus, built from the command table.
 pub fn menus(state: &AppState) -> Vec<ui_kit_menu::Menu> {

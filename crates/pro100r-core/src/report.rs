@@ -32,7 +32,7 @@ impl StockKey {
     /// A human label, e.g. `Chipboard · 16 mm · #d2b48c · wood`.
     pub fn label(&self) -> String {
         let mut label = format!(
-            "{} · {} mm · #{}",
+            "{} · {} mm · {}",
             self.material.label(),
             self.thickness_tenths as f64 / 10.0,
             hex(self.color),
@@ -267,6 +267,12 @@ mod tests {
         project.panels = vec![shelf, back];
         let report = parts_report(&project, "");
         assert_eq!(report.groups[0].rows.len(), 2);
+    }
+
+    #[test]
+    fn a_stock_label_names_the_colour_once() {
+        let key = stock_key(&panel(600.0, 400.0));
+        assert_eq!(key.label(), "Chipboard · 16 mm · #d2b48c");
     }
 
     #[test]
