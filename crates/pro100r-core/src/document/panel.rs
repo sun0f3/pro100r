@@ -4,11 +4,23 @@ use crate::geometry::{Aabb, Vec3};
 
 /// The sheet material a panel is made from. Does not affect rendering;
 /// `Panel::color` does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "PascalCase")]
 pub enum Material {
     Chipboard,
     Mdf,
+}
+
+impl Material {
+    /// The material's name as the interface writes it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Material::Chipboard => "Chipboard",
+            Material::Mdf => "MDF",
+        }
+    }
 }
 
 /// The panel's orientation relative to the room: the room axis the material

@@ -8,5 +8,6 @@ pub mod decor;
 pub mod document;
 pub mod geometry;
 pub mod io;
+pub mod report;
 pub mod scene;
 pub mod theme;
