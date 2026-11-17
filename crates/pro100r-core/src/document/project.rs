@@ -1,3 +1,4 @@
+use crate::cutting::SheetFormat;
 use crate::document::group::{Group, GroupId};
 use crate::document::panel::Panel;
 use crate::document::room::Room;
@@ -14,6 +15,10 @@ pub struct Project {
     /// The project's groups. A group's membership is stored on its panels
     /// (`Panel::group`), so the list itself only owns identity and name.
     pub groups: Vec<Group>,
+    /// The stock the project is cut from: sheet size, kerf and waste edge.
+    /// Part of the document because the cutting plan depends on it; changing
+    /// it is not an undoable edit.
+    pub sheet: SheetFormat,
 }
 
 impl Project {
@@ -23,6 +28,7 @@ impl Project {
             room,
             panels: Vec::new(),
             groups: Vec::new(),
+            sheet: SheetFormat::default(),
         }
     }
 

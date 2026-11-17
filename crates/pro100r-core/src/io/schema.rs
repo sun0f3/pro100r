@@ -1,3 +1,4 @@
+use crate::cutting::SheetFormat;
 use crate::document::panel::{DimensionLocks, Material, Orientation, Panel};
 use crate::document::project::Project;
 use crate::document::room::{Room, RoomError};
@@ -30,6 +31,9 @@ pub struct ProjectFile {
     /// Missing in older files: they load with no groups.
     #[serde(default)]
     pub groups: Vec<Group>,
+    /// Missing in older files: they load with the default sheet.
+    #[serde(default)]
+    pub sheet: SheetFormat,
     pub view: View,
     pub collision_mode: CollisionMode,
 }
@@ -104,6 +108,7 @@ impl ProjectFile {
                 })
                 .collect(),
             groups: project.groups.clone(),
+            sheet: project.sheet,
             view,
             collision_mode,
         }
@@ -131,6 +136,7 @@ impl ProjectFile {
             }
         }
         project.groups = self.groups;
+        project.sheet = self.sheet;
         for (index, panel) in self.panels.into_iter().enumerate() {
             if let Some(group) = panel.group {
                 if !group_ids.contains(&group) {

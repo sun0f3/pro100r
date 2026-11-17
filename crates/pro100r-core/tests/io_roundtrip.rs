@@ -1,3 +1,4 @@
+use pro100r_core::cutting::SheetFormat;
 use pro100r_core::decor::WOOD;
 use pro100r_core::document::{
     CollisionMode, Group, GroupId, Material, Orientation, Panel, Project, Room, View,
@@ -237,4 +238,41 @@ fn duplicate_group_ids_are_rejected() {
         parsed.into_project(),
         Err(LoadError::Invalid(message)) if message.contains("duplicate group id")
     ));
+}
+
+fn room() -> Room {
+    Room::new(4000.0, 3000.0, 2500.0).unwrap()
+}
+
+#[test]
+fn the_sheet_format_round_trips_through_a_file() {
+    let mut project = Project::new("Test", room());
+    project.sheet = SheetFormat {
+        length: 2440.0,
+        width: 1220.0,
+        kerf: 3.0,
+        trim: 8.0,
+    };
+    let file = ProjectFile::from_project(&project, View::Perspective, CollisionMode::Basic);
+    let json = serde_json::to_string(&file).unwrap();
+    let (loaded, _, _) = serde_json::from_str::<ProjectFile>(&json)
+        .unwrap()
+        .into_project()
+        .unwrap();
+    assert_eq!(loaded.sheet, project.sheet);
+}
+
+#[test]
+fn a_file_without_a_sheet_loads_the_default_format() {
+    let file = ProjectFile::from_project(
+        &Project::new("Test", room()),
+        View::Perspective,
+        CollisionMode::Basic,
+    );
+    let json = serde_json::to_value(&file).unwrap();
+    let mut object = json.as_object().unwrap().clone();
+    object.remove("sheet");
+    let restored: ProjectFile = serde_json::from_value(serde_json::Value::Object(object)).unwrap();
+    let (project, _, _) = restored.into_project().unwrap();
+    assert_eq!(project.sheet, SheetFormat::default());
 }

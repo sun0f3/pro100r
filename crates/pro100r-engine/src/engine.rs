@@ -85,6 +85,12 @@ impl Engine {
     }
 
     /// Sets the collision mode. NOT recorded in history.
+    /// Sets the stock format the project is cut from. A setting, like the
+    /// view and the collision mode: it stays out of the history.
+    pub fn set_sheet_format(&mut self, format: pro100r_core::cutting::SheetFormat) {
+        self.project.sheet = format;
+    }
+
     pub fn set_collision_mode(&mut self, mode: CollisionMode) {
         self.collision_mode = mode;
     }
@@ -415,6 +421,19 @@ mod tests {
     fn engine() -> Engine {
         let room = Room::new(4000.0, 3000.0, 2500.0).unwrap();
         Engine::new(Project::new("Test", room))
+    }
+
+    #[test]
+    fn changing_the_sheet_format_is_not_an_undo_step() {
+        let mut engine = engine();
+        engine.set_sheet_format(pro100r_core::cutting::SheetFormat {
+            length: 2440.0,
+            width: 1220.0,
+            kerf: 3.0,
+            trim: 8.0,
+        });
+        assert_eq!(engine.project().sheet.length, 2440.0);
+        assert!(!engine.can_undo(), "the stock setting is not history");
     }
 
     #[test]
