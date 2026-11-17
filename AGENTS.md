@@ -9,6 +9,10 @@
   design tree, heads-up view card, viewport, status bar, plus the modal
   PropertyManager and the file dialogs.
 - Treat **Panel** as the primary domain entity: a sheet piece of chipboard (ДСП) or MDF. Preserve panel identity and its material in domain models, serialization, selection, and editing flows.
+- The workbench has three **modes** — Design (the editor), List (the parts list
+  by stock) and Cutting (the sheet plan) — switched from the mode block at the
+  ribbon's left. A mode is presentation state over one shared document; only
+  Design edits it. See `docs/adr/0015-modes-are-workspaces-over-one-document.md`.
 
 ## Repository layout
 
@@ -26,7 +30,8 @@ xtask/                repository checks: crate layers, toolkit isolation, theme
 
 - `cargo run -p pro100r` — the application.
 - `cargo run -p pro100r --example editor_preview` — the editor with a sample
-  project; `PRO100R_PREVIEW=settings|menu|fullscreen` opens that state and
+  project; `PRO100R_PREVIEW=settings|menu|fullscreen|list|cutting|mode-menu`
+  opens that state and
   `PRO100R_SHOT=/tmp/shot.png` writes the window framebuffer and exits.
 - `cargo test` — all tests, including the headless UI acceptance suite.
 - `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`.

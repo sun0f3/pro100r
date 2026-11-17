@@ -247,6 +247,8 @@ Rules:
 | `feature_w` | 288 px |
 | `inspector_w` | 320 px — Inspector rail |
 | `docker_h` | 32 px |
+| `mode_block_w` | 148 px — the mode block at the ribbon's left |
+| `mode_menu_w` | 420 px — the mode dropdown |
 
 - Hairline: 1 px `border`. Active tab: 2 px `accent` along its top edge.
 - Focus: 1 px `accent`; no outer glow (egui draws no reliable focus halo).
@@ -282,6 +284,9 @@ Rules:
 
 - The Viewport still fills the window; the dockers hang over it (ADR-0001).
   The diagram shows the visual columns, not a layout that shrinks the scene.
+- The ribbon's left 148 px belong to the **mode block** in every mode (ADR-0015).
+  Tabs and tools start to its right; a mode without tabs leaves the rest of the
+  band empty rather than filling it with invented commands.
 - Fixed rhythm: bars 8–12 px horizontal padding; cards 12 px; tree rows 26 px
   with 2 px vertical gaps; groups of controls separated by 12 px, not by boxes.
 - The heads-up view card sits immediately left of the Inspector rail; the
@@ -465,7 +470,39 @@ card language.
 - Swatches: 32×32, radius 4, 1 px `border_strong`; selected 2 px `accent` ring.
   Colour swatches are the only place a raw material colour may appear.
 
-### 7.10 Inspector rail
+### 7.10 Modes: switcher, parts list, cutting plan
+
+- **Mode block** — `mode_block_w` × `ribbon_h`, flush with the ribbon's left and
+  bottom edges, `panel` fill, 1 px `border` on its right and bottom only. The
+  mode's name is 13 px semibold `ink` just above the band's centre line, and the
+  caption "Mode" with a painter-drawn chevron sits below it in 10 px
+  `ink_muted`. Disabled (a modal open, a drag live) dims the name. Clicking
+  anywhere on the block opens the dropdown.
+- **Mode dropdown** — `mode_menu_w` wide, `Popup` surface, anchored to the
+  block's bottom-left, drawn in the foreground. A 9 px uppercase `MODE` caption,
+  then one row per mode on a `control_h * 3` height: the name in 13 px `ink`, a
+  right-aligned badge (`Current` on `active` with `accent` text, `Available` and
+  `Planned` on `field` with `ink_muted`), the one-line description in 10 px
+  `ink_muted`, and the mode's tabs in 9 px `ink_muted`. The current row carries
+  the `active` fill; other enabled rows hover to `raised`. A 1 px separator and
+  a 10 px `ink_muted` line close the card: one project, history and selection
+  for every mode.
+- **Parts list** — the whole centre area on a `Panel` surface. A header row with
+  the "Parts" title, a 220 px filter field and "N of M parts" while a filter is
+  on; a column caption row; then groups. A group header is 26 px with a
+  disclosure chevron, the stock label and "N pcs · X m²" on the right. A row is
+  26 px: name left, length/width/thickness/count/area right-aligned in 10 px,
+  `accent_soft` fill when its panels are selected. Numbers are two decimals for
+  m², whole millimetres when whole.
+- **Cutting plan** — a 26 px strip with four monospace fields (`Sheet length`,
+  `width`, `Kerf`, `Trim`) and the summary "N sheets · X% used · Y m² waste" on
+  the right. Each sheet is a card: a caption "Sheet N · X% used", then the sheet
+  drawn to scale — `field` fill for the waste, the panel's own document colour
+  for each part, a 1 px `border_strong` outline, an `accent` outline on hover,
+  and the part's name when its rectangle is at least 60 × 14 px. Parts that fit
+  nowhere sit in a warning-toned card above the sheets.
+
+### 7.11 Inspector rail
 
 - 320 px (`inspector_w`) on the right, between the ribbon and the status bar;
   `Surface::Panel`; hidden below 1180 px and in fullscreen; toggled by

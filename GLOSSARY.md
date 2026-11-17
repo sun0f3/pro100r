@@ -283,16 +283,18 @@ _Avoid_: widget, panel, view
 
 ### Menu bar
 
-The window's top row: File, Edit, View, Insert and Tools, plus the open
-project's name. Its menus are data from the command table. The Menu bar belongs
+The window's top row: File, Edit, View and Insert, plus the open project's
+name. Its menus are data from the command table. The Menu bar belongs
 to the window and is a Docker, not a Modal.
 
 ### CommandManager
 
-The ribbon under the Menu bar: tabs of command groups. **Main** holds the
-editing commands (Panels, Edit, Move, View, Modes); **Dev** holds developer scene
-settings. The tab layout is data (`commands::RIBBON`); labels, shortcuts,
-enabled state and actions come from the command table.
+The ribbon under the Menu bar: the mode block on the left and the mode's tabs
+of command groups to its right. In Design the tabs are **Model** (Panels, Edit,
+Move, Collisions) and **View** (View, Display, Contacts, Appearance); the other
+modes have no tabs yet. The tab layout is data (`commands::RIBBON`, selected by
+`commands::ribbon(mode)`); labels, shortcuts, enabled state and actions come
+from the command table.
 
 _Avoid_: Toolbar, toolbar tab
 
@@ -339,7 +341,12 @@ name unchanged.
 
 ### Status bar
 
-The Docker at the bottom of the Viewport that shows the current state: View, Collision mode, Conflict count, the number of contact patches currently shown and the Contact mode, the multi-selection count, and the primary selected panel's name and centre coordinates in millimetres.
+The Docker at the bottom of the Viewport that shows the current mode's readout,
+built from `status_bar::segments`. In Design: View, Collision mode, Conflict
+count, the number of contact patches currently shown and the Contact mode, the
+multi-selection count, and the primary selected panel's name and centre
+coordinates in millimetres, with the grid, units and zoom on the right. In List:
+the number of parts, stocks and area. In Cutting: sheets, utilisation and waste.
 
 _Avoid_: status line
 
@@ -348,3 +355,65 @@ _Avoid_: status line
 The per-frame table of widget names to painted rectangles that lets tests and
 components address a widget by name instead of by pixel. Every named widget
 publishes itself there each frame.
+
+### Mode
+
+One of the workbench's full-screen workspaces: **Design** (the 3D editor),
+**List** (the parts list) and **Cutting** (the cutting plan). A Mode replaces the
+ribbon's tabs, the centre of the window and the status bar, and shares the one
+document — its project, history and selection — with every other mode. A Mode is
+presentation state: never saved, never undoable. Only Design edits the document.
+
+_Avoid_: workspace, layout, view, tab
+
+### Mode switcher
+
+The block at the ribbon's left edge that names the current Mode and opens the
+dropdown that switches it. It is the one piece of chrome that stays in the same
+place in every Mode, and it is disabled while a Modal or a live pointer gesture
+owns the window (ADR-0015).
+
+### Stock
+
+The sheet material one kind of part is cut from: the Material, the colour, the
+Decor and the thickness, taken together. Parts of different Stock are cut from
+different sheets and never share a List group or a Cutting sheet. Thickness
+groups to a tenth of a millimetre.
+
+_Avoid_: material (that is one field of a Stock), batch, lot
+
+### Parts list
+
+The List mode's table: every Panel of the project, grouped by Stock, with one row
+per unique name and size, a count and an area in m². A row selects every panel
+behind it. The filter narrows the rows by the name a person sees — the typed name
+or the generated `Panel N` — and the totals cover what is visible.
+
+### Cutting plan
+
+The Cutting mode's answer: which part goes on which sheet at which position, and
+the share of the sheets the parts use. The nesting is a deterministic guillotine
+best-fit; a part with a Decor that has a grain direction is never rotated, a part
+that fits no sheet is reported as unplaced, and the percentage counts the whole
+sheet, trim and kerf included.
+
+_Avoid_: nesting (that is the algorithm), layout, optimisation
+
+### Sheet format
+
+The length, width, kerf and trim the plan is cut with, defaulting to 2800 × 2070
+mm, 4 mm kerf and 10 mm trim. It is document data (`Project.sheet`), saved with
+the project and edited on the Cutting strip; changing it is not an undoable edit.
+One format serves every Stock; the thickness comes from the Stock.
+
+### Kerf
+
+The width of the saw cut between two parts on a sheet, in millimetres. Free
+rectangles are split with the kerf between the part and the remainder, so two
+parts never share an edge.
+
+### Trim
+
+The unusable edge around a sheet, in millimetres. Parts are laid out inside the
+trimmed area; the percentage still counts the full sheet, so the trim shows up as
+waste.
