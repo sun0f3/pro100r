@@ -38,9 +38,9 @@ use pro100r_engine::{EditKind, Engine};
 
 use crate::app::viewport::{DragSource, Gesture, ResizeHandle};
 use crate::app::{
-    command_manager, context_menu, feature_manager, files, group_settings, heads_up, inspector,
-    menu_bar, parts_list, property_manager, status_bar, viewport, AppState, ContextTarget,
-    GroupSettingsState, Mode, PanelSettingsState, SaveAsState, ToolbarTab,
+    command_manager, context_menu, cutting_plan, feature_manager, files, group_settings, heads_up,
+    inspector, menu_bar, parts_list, property_manager, status_bar, viewport, AppState,
+    ContextTarget, GroupSettingsState, Mode, PanelSettingsState, SaveAsState, ToolbarTab,
 };
 use crate::ui_kit::{frame, registry, widgets, Surface};
 
@@ -304,6 +304,8 @@ impl RootView {
                 collapsed_stocks: std::collections::BTreeSet::new(),
                 reset_scroll: false,
                 parts_summary: None,
+                format_draft: None,
+                cutting_cache: None,
                 show_shadows: false,
                 contact_mode: ContactMode::Selected,
                 show_feature_manager: true,
@@ -412,6 +414,8 @@ impl RootView {
                         context_menu::show(self, ui);
                     } else if self.state.mode == Mode::List {
                         parts_list::show(self, ui, chrome.content);
+                    } else {
+                        cutting_plan::show(self, ui, chrome.content);
                     }
                     status_bar::show(self, ui, &chrome);
                 }
@@ -1186,7 +1190,22 @@ impl RootView {
         self.interaction = Gesture::None;
         self.hover = None;
         self.state.reset_scroll = true;
+        // The Cutting strip always starts from the project's own format, and a
+        // pending plan belongs to the mode that was just left.
+        self.state.cutting_cache = None;
+        self.state.format_draft = if mode == Mode::Cutting {
+            Some(cutting_plan::FormatDraft::from_format(
+                self.state.engine.project().sheet,
+            ))
+        } else {
+            None
+        };
         self.state.mode = mode;
+    }
+
+    /// The cutting plan on screen, if the Cutting screen has computed one.
+    pub fn cutting_plan(&self) -> Option<&pro100r_core::cutting::CuttingPlan> {
+        self.state.cutting_cache.as_ref().map(|(_, plan)| plan)
     }
 
     /// Whether the mode switcher is frozen. A dialog or a live pointer gesture

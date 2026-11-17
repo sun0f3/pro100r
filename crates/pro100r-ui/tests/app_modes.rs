@@ -84,12 +84,14 @@ fn the_switcher_is_locked_during_a_drag() {
 }
 
 #[test]
-fn cutting_is_listed_as_planned_until_its_screen_exists() {
+fn choosing_cutting_opens_the_cutting_screen() {
     let mut h = harness(&[None]);
     h.click("mode-switcher");
     assert!(h.has("mode-option-cutting"), "the mode is named");
     h.click("mode-option-cutting");
-    assert_eq!(h.app.state.mode, Mode::Design, "and cannot be picked yet");
+    assert_eq!(h.app.state.mode, Mode::Cutting);
+    assert!(h.has("cutting-plan"));
+    assert!(!h.has("ribbon-tab-Model"), "Design's tabs stay in Design");
 }
 
 #[test]
@@ -177,4 +179,70 @@ fn the_status_bar_shows_the_parts_total_in_list() {
         !texts.iter().any(|text| text.contains("Conflicts")),
         "the Design readout does not belong on the List screen: {texts:?}"
     );
+}
+
+#[test]
+fn cutting_shows_the_sheets_and_the_utilization() {
+    let mut h = harness(&[None, None, None]);
+    h.app.set_mode(Mode::Cutting);
+    h.frame();
+    assert!(h.has("cutting-plan"));
+    assert!(h.has("cutting-sheet-0"));
+    let text = h.app.status_text();
+    assert!(text.contains('%'), "{text}");
+    assert!(h.has("cutting-format-length"));
+}
+
+#[test]
+fn the_plan_is_cached_and_recomputed_when_the_document_changes() {
+    let mut h = harness(&[None, None]);
+    h.app.set_mode(Mode::Cutting);
+    h.frame();
+    assert_eq!(h.app.cutting_plan().unwrap().sheets[0].placements.len(), 2);
+    // The document changes behind the screen (an undo is refused there, which
+    // another test pins); the cache must still follow it.
+    h.app.state.engine.undo();
+    h.frame();
+    assert_eq!(h.app.state.engine.panels().len(), 1);
+    assert_eq!(
+        h.app.cutting_plan().unwrap().sheets[0].placements.len(),
+        1,
+        "the cached plan followed the document"
+    );
+}
+
+#[test]
+fn typing_a_smaller_sheet_format_increases_the_number_of_sheets() {
+    let mut h = harness(&[None; 6]);
+    h.app.set_mode(Mode::Cutting);
+    h.frame();
+    let before = h.app.cutting_plan().unwrap().sheets.len();
+    h.replace_text("cutting-format-length", "900");
+    h.replace_text("cutting-format-width", "700");
+    h.frame();
+    assert_eq!(h.app.state.engine.project().sheet.length, 900.0);
+    assert!(h.app.cutting_plan().unwrap().sheets.len() > before);
+}
+
+#[test]
+fn an_unusable_format_reports_parts_unplaced_without_a_percentage() {
+    let mut h = harness(&[None]);
+    h.app.set_mode(Mode::Cutting);
+    h.frame();
+    h.replace_text("cutting-format-width", "10");
+    h.frame();
+    let plan = h.app.cutting_plan().unwrap();
+    assert!(plan.sheets.is_empty());
+    assert_eq!(plan.unplaced.len(), 1);
+    assert!(plan.utilization.is_finite());
+    assert!(h.has("cutting-unplaced"));
+}
+
+#[test]
+fn a_click_on_a_cut_part_selects_its_panel() {
+    let mut h = harness(&[None, None, None]);
+    h.app.set_mode(Mode::Cutting);
+    h.frame();
+    h.click("cutting-part-0");
+    assert_eq!(h.app.state.selection_count(), 1);
 }

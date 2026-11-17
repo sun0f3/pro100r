@@ -20,6 +20,7 @@ use crate::app::property_manager::PanelSettingsState;
 pub mod command_manager;
 pub mod commands;
 pub mod context_menu;
+pub mod cutting_plan;
 pub mod feature_manager;
 pub mod files;
 pub mod group_settings;
@@ -83,7 +84,7 @@ impl Mode {
     /// Whether the mode can be entered. A mode without its screen yet is
     /// listed but not pickable.
     pub fn available(self) -> bool {
-        !matches!(self, Mode::Cutting)
+        true
     }
 }
 
@@ -160,6 +161,11 @@ pub struct AppState {
     /// The numbers the status bar shows in the List mode, published by the
     /// screen each frame so it never walks the report twice.
     pub parts_summary: Option<PartsSummary>,
+    /// The Cutting screen's sheet-format fields, as typed.
+    pub format_draft: Option<cutting_plan::FormatDraft>,
+    /// The cutting plan and the signature it was computed from, so a frame
+    /// never re-nests the parts.
+    pub cutting_cache: Option<(u64, pro100r_core::cutting::CuttingPlan)>,
     /// Scene setting: draw the selected panel's shadow. Presentation state
     /// only — not persisted, not undoable.
     pub show_shadows: bool,

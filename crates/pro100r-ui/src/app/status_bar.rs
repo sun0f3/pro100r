@@ -83,10 +83,7 @@ pub fn segments(state: &AppState) -> Vec<(String, Color32)> {
             },
             rgb(tokens.ink_dim),
         )],
-        Mode::Cutting => vec![(
-            "Cutting plan is not ready".to_string(),
-            rgb(tokens.ink_muted),
-        )],
+        Mode::Cutting => vec![(cutting_text(state), rgb(tokens.ink_dim))],
     }
 }
 
@@ -98,6 +95,27 @@ pub fn status_text(state: &AppState) -> String {
         .map(|(text, _)| text)
         .collect::<Vec<_>>()
         .join(" | ")
+}
+
+/// The Cutting mode's readout: sheets, utilisation and waste.
+fn cutting_text(state: &AppState) -> String {
+    let Some((_, plan)) = &state.cutting_cache else {
+        return "Cutting plan is not ready".to_string();
+    };
+    if plan.sheets.is_empty() {
+        return if plan.unplaced.is_empty() {
+            "Nothing to cut".to_string()
+        } else {
+            "No sheet fits the parts".to_string()
+        };
+    }
+    let waste = (plan.sheets_m2 - plan.used_m2).max(0.0);
+    format!(
+        "{} sheets · {:.1}% used · {:.2} m² waste",
+        plan.sheets.len(),
+        plan.utilization * 100.0,
+        waste
+    )
 }
 
 /// The Design mode's readout: view, collision mode, conflicts, contacts,
