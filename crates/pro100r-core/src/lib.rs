@@ -4,6 +4,7 @@
 //! it depends on `serde` only, and the `xtask` layer check enforces that.
 
 pub mod collision;
+pub mod cutting;
 pub mod decor;
 pub mod document;
 pub mod geometry;
