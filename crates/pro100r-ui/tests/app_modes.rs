@@ -8,12 +8,13 @@
 mod support;
 
 use egui::{Key, Modifiers};
+use pro100r_core::cutting::SheetFormat;
 use pro100r_core::document::{Orientation, Panel, Project, Room};
 use pro100r_core::geometry::Vec3;
 use pro100r_engine::Engine;
-use pro100r_ui::app::shell::RootView;
+use pro100r_ui::app::shell::{Chrome, RootView};
 use pro100r_ui::app::Mode;
-use support::EditorHarness;
+use support::{EditorHarness, SCREEN};
 
 fn harness(names: &[Option<&str>]) -> EditorHarness {
     let mut engine = Engine::new(Project::new(
@@ -245,4 +246,113 @@ fn a_click_on_a_cut_part_selects_its_panel() {
     h.frame();
     h.click("cutting-part-0");
     assert_eq!(h.app.state.selection_count(), 1);
+}
+
+#[test]
+fn opening_a_project_in_cutting_keeps_that_project_s_sheet_format() {
+    let dir = std::env::temp_dir().join("pro100r-modes-open");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("PRO100R_DATA_DIR", &dir);
+
+    let mut saved = harness(&[None]);
+    saved.app.state.engine.set_sheet_format(SheetFormat {
+        length: 2000.0,
+        width: 1000.0,
+        kerf: 3.0,
+        trim: 5.0,
+    });
+    saved.app.save().expect("the project must save");
+    let path = saved.app.path().expect("a saved path").to_path_buf();
+
+    // Another project, with Cutting open and its strip primed from a format
+    // the user then edits.
+    let mut other = harness(&[None]);
+    other.app.set_mode(Mode::Cutting);
+    other.frame();
+    other.replace_text("cutting-format-length", "1500");
+    other.frame();
+    other.app.open_path(&path).expect("the file must open");
+    other.frame();
+    assert_eq!(
+        other.app.state.engine.project().sheet.length,
+        2000.0,
+        "the opened file's own format wins over the strip's leftover draft"
+    );
+    assert_eq!(other.app.state.engine.project().sheet.width, 1000.0);
+}
+
+#[test]
+fn the_unplaced_card_sits_inside_the_screen() {
+    let mut h = harness(&[None]);
+    h.app.set_mode(Mode::Cutting);
+    h.frame();
+    h.replace_text("cutting-format-width", "10");
+    h.frame();
+    let card = h.rect("cutting-unplaced");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN);
+    let chrome = Chrome::layout(screen, &h.app.state);
+    assert!(
+        chrome.content.contains_rect(card),
+        "the card {card:?} must sit inside the content {:?}",
+        chrome.content
+    );
+}
+
+#[test]
+fn f11_in_list_shows_the_list_full_screen() {
+    let mut h = harness(&[None]);
+    h.app.set_mode(Mode::List);
+    h.frame();
+    h.key(Key::F11, Modifiers::NONE);
+    h.frame();
+    assert!(h.app.state.fullscreen, "F11 must work outside Design");
+    assert!(h.has("parts-list"), "the list is still painted");
+    assert!(!h.has("app-bar"), "the chrome is gone");
+    h.key(Key::F11, Modifiers::NONE);
+    h.frame();
+    assert!(!h.app.state.fullscreen);
+    assert!(h.has("app-bar"), "and comes back");
+}
+
+#[test]
+fn typing_a_zero_width_is_taken_and_places_nothing() {
+    let mut h = harness(&[None]);
+    h.app.set_mode(Mode::Cutting);
+    h.frame();
+    h.replace_text("cutting-format-width", "0");
+    h.frame();
+    assert_eq!(
+        h.app.state.engine.project().sheet.width,
+        0.0,
+        "the field must not silently keep an older value"
+    );
+    let plan = h.app.cutting_plan().expect("a plan");
+    assert!(plan.sheets.is_empty());
+    assert_eq!(plan.unplaced.len(), 1);
+}
+
+#[test]
+fn a_filter_that_hides_everything_says_so_in_the_status_bar() {
+    let mut h = harness(&[None, None]);
+    h.app.set_mode(Mode::List);
+    h.frame();
+    h.type_into("parts-filter", "zzz");
+    h.frame();
+    let text = h.app.status_text();
+    assert!(!text.contains("No panels yet"), "{text}");
+    assert!(text.contains("0 of 2"), "{text}");
+}
+
+#[test]
+fn file_shortcuts_still_work_in_list() {
+    let mut h = harness(&[None]);
+    h.app.set_mode(Mode::List);
+    h.frame();
+    h.key(Key::N, Modifiers::COMMAND);
+    h.frame();
+    assert!(
+        h.app.state.new_project_requested,
+        "Cmd+N must not be a keyboard dead end outside Design"
+    );
 }

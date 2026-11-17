@@ -75,11 +75,15 @@ pub fn segments(state: &AppState) -> Vec<(String, Color32)> {
         Mode::Design => design_segments(state, &tokens),
         Mode::List => vec![(
             match state.parts_summary {
-                Some(summary) if summary.visible > 0 => format!(
+                Some(summary) if summary.total == 0 => "No panels yet".to_string(),
+                Some(summary) if summary.visible == 0 => {
+                    format!("0 of {} parts match the filter", summary.total)
+                }
+                Some(summary) => format!(
                     "{} parts · {} stock · {:.2} m²",
                     summary.visible, summary.groups, summary.area_m2
                 ),
-                _ => "No panels yet".to_string(),
+                None => String::new(),
             },
             rgb(tokens.ink_dim),
         )],

@@ -389,8 +389,8 @@ impl RootView {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                if self.state.mode == Mode::Design {
-                    viewport::show(
+                match self.state.mode {
+                    Mode::Design => viewport::show(
                         self,
                         ui,
                         viewport::ViewportInput {
@@ -399,7 +399,9 @@ impl RootView {
                             modal_open: dialog_open,
                             heads_up: chrome.heads_up,
                         },
-                    );
+                    ),
+                    Mode::List => parts_list::show(self, ui, chrome.content),
+                    Mode::Cutting => cutting_plan::show(self, ui, chrome.content),
                 }
                 if chrome.dockers_visible {
                     menu_bar::show(self, ui, &chrome);
@@ -412,10 +414,6 @@ impl RootView {
                             align_docker(self, ui, chrome.align);
                         }
                         context_menu::show(self, ui);
-                    } else if self.state.mode == Mode::List {
-                        parts_list::show(self, ui, chrome.content);
-                    } else {
-                        cutting_plan::show(self, ui, chrome.content);
                     }
                     status_bar::show(self, ui, &chrome);
                 }
@@ -1116,6 +1114,13 @@ impl RootView {
         self.hover = None;
         self.view_anim = None;
         self.fitted = false;
+        // The Cutting strip and its cached plan belong to the document that
+        // was just replaced: the strip re-primes from the new project's own
+        // sheet format instead of writing the old one into it.
+        self.state.format_draft = None;
+        self.state.cutting_cache = None;
+        self.state.parts_summary = None;
+        self.state.mode_menu_open = false;
         self.refresh_conflicts();
     }
 
@@ -1684,14 +1689,51 @@ impl RootView {
     fn handle_keys(&mut self, ctx: &Context) {
         let typing = ctx.memory(|memory| memory.focused().is_some());
         if self.state.mode != Mode::Design {
-            // Outside Design the keyboard only dismisses things: the mode
-            // dropdown and fullscreen. Nudges, delete and undo belong to the
-            // editor, and the editor is the Design mode.
-            if !typing && ctx.input(|input| input.key_pressed(Key::Escape)) {
-                if self.state.mode_menu_open {
-                    self.state.mode_menu_open = false;
-                } else if self.state.fullscreen {
-                    self.toggle_fullscreen();
+            if typing {
+                // The filter and the format fields own the keyboard.
+                return;
+            }
+            let pressed: Vec<(Key, Modifiers)> = ctx.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } => Some((*key, *modifiers)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for (key, modifiers) in pressed {
+                if modifiers.command {
+                    // The file commands stay live: the sheet format is document
+                    // data a non-Design screen may change, and saving it must
+                    // not be a keyboard dead end.
+                    match key {
+                        Key::S if modifiers.shift => self.begin_save_as(),
+                        Key::S => {
+                            let _ = self.save();
+                        }
+                        Key::O => self.begin_open(),
+                        Key::N => self.request_new(),
+                        _ => {}
+                    }
+                    continue;
+                }
+                match key {
+                    Key::F11 => self.toggle_fullscreen(),
+                    Key::Escape => {
+                        if self.state.mode_menu_open {
+                            self.state.mode_menu_open = false;
+                        } else if self.state.fullscreen {
+                            self.toggle_fullscreen();
+                        }
+                    }
+                    _ => {}
                 }
             }
             return;

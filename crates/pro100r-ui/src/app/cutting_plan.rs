@@ -46,7 +46,7 @@ impl FormatDraft {
         if !length.is_finite() || !width.is_finite() || !kerf.is_finite() || !trim.is_finite() {
             return None;
         }
-        if length <= 0.0 || width <= 0.0 || kerf < 0.0 || trim < 0.0 {
+        if length < 0.0 || width < 0.0 || kerf < 0.0 || trim < 0.0 {
             return None;
         }
         Some(SheetFormat {
@@ -121,6 +121,13 @@ pub fn show(root: &mut RootView, ui: &mut Ui, rect: Rect) {
             return;
         }
 
+        // The panels that fit nowhere are the answer to "why is a part
+        // missing", so they sit above the sheets, inside the content area.
+        if !plan.unplaced.is_empty() {
+            unplaced_card(ui, &plan, project);
+            ui.add_space(t.space_2);
+        }
+
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if reset_scroll {
             scroll = scroll.scroll_offset(Vec2::ZERO);
@@ -140,11 +147,6 @@ pub fn show(root: &mut RootView, ui: &mut Ui, rect: Rect) {
                 ui.add_space(t.space_2);
             }
         });
-        // The panels that fit nowhere are the answer to "why is a part
-        // missing", so they are always visible, above the sheets.
-        if !plan.unplaced.is_empty() {
-            unplaced_card(ui, &plan, project);
-        }
     });
 
     state.format_draft = Some(draft);
