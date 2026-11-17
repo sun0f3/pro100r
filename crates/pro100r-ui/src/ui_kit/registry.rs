@@ -2,7 +2,7 @@
 //! each frame.
 //!
 //! Tests address components **by name**, not by pixel: they look up
-//! `ribbon-tab-Dev` and click its centre. The registry also makes "which
+//! `ribbon-tab-View` and click its centre. The registry also makes "which
 //! widgets exist" assertable — a dialog that grows a dimension stepper shows
 //! up as a new name, and a test can reject it.
 //!

@@ -14,6 +14,7 @@ use pro100r_core::geometry::Vec3;
 use pro100r_core::scene::options::SceneOptions;
 use pro100r_core::scene::pick::ActiveSurface;
 use pro100r_core::scene::render::RenderScene;
+use pro100r_core::scene::ContactMode;
 use pro100r_core::theme::Tokens;
 use pro100r_engine::Engine;
 use pro100r_ui::app::shell::RootView;
@@ -229,9 +230,8 @@ fn every_component_of_the_workbench_is_painted() {
         "menubar-Edit",
         "menubar-View",
         "menubar-Insert",
-        "menubar-Tools",
-        "ribbon-tab-Main",
-        "ribbon-tab-Dev",
+        "ribbon-tab-Model",
+        "ribbon-tab-View",
         "hud-view.fit",
     ] {
         assert!(h.has(id), "the shell must paint {id}: {:?}", h.ids());
@@ -241,22 +241,43 @@ fn every_component_of_the_workbench_is_painted() {
 /// A click on the CommandManager reaches its buttons, even though the ribbon
 /// hangs over the scene: the docker owns the pointer over its own rectangle.
 #[test]
-fn a_click_on_the_command_manager_reaches_the_dev_tab() {
+fn a_click_on_the_command_manager_reaches_the_view_tab() {
     let mut h = harness();
     assert_eq!(
         h.app.state.toolbar_tab,
-        ToolbarTab::Main,
-        "Main starts active"
+        ToolbarTab::Model,
+        "Model starts active"
     );
-    h.click("ribbon-tab-Dev");
+    h.click("ribbon-tab-View");
     assert_eq!(
         h.app.state.toolbar_tab,
-        ToolbarTab::Dev,
-        "the Dev tab must receive the click"
+        ToolbarTab::View,
+        "the View tab must receive the click"
     );
     assert!(!h.app.state.show_shadows, "shadows start off");
     h.click("ribbon-display.shadows");
-    assert!(h.app.state.show_shadows, "the Dev tab's toggle must work");
+    assert!(h.app.state.show_shadows, "the View tab's toggle must work");
+}
+
+#[test]
+fn the_ribbon_has_the_model_and_view_tabs() {
+    let h = harness();
+    assert!(h.has("ribbon-tab-Model"));
+    assert!(h.has("ribbon-tab-View"));
+    assert!(!h.has("ribbon-tab-Main"), "Main is renamed to Model");
+    assert!(!h.has("ribbon-tab-Dev"), "Dev is gone");
+    assert!(!h.has("menubar-Tools"), "the Tools menu is gone");
+}
+
+#[test]
+fn the_view_tab_holds_the_scene_settings() {
+    let mut h = harness();
+    h.click("ribbon-tab-View");
+    assert!(!h.app.state.show_shadows, "shadows start off");
+    h.click("ribbon-display.shadows");
+    assert!(h.app.state.show_shadows);
+    h.click("ribbon-display.contacts.off");
+    assert!(h.app.state.contact_mode == ContactMode::Off);
 }
 
 /// A wheel over a docker must not reach the scene behind it.
@@ -786,7 +807,7 @@ fn a_click_on_a_docker_does_not_reach_the_panel_behind_it() {
     h.frame();
     // A click in the middle of the scene would select the panel; the same
     // click on the ribbon must not.
-    h.click("ribbon-tab-Dev");
+    h.click("ribbon-tab-View");
     assert_eq!(
         h.app.state.selected, None,
         "the ribbon swallows the click instead of selecting a panel"

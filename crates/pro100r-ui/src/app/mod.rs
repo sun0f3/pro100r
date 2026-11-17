@@ -34,12 +34,13 @@ pub mod viewport;
 pub use shell::RootView;
 pub use startup::StartupView;
 
-/// The CommandManager's active tab. Dev holds developer-only scene settings.
+/// The CommandManager's active tab on the Design mode. The other modes have no
+/// tabs of their own yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToolbarTab {
     #[default]
-    Main,
-    Dev,
+    Model,
+    View,
 }
 
 /// The Save As dialog's working state. The project is renamed only when the

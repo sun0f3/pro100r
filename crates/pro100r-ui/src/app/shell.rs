@@ -271,7 +271,7 @@ impl RootView {
                 status_message: None,
                 conflicts,
                 shift_held: false,
-                toolbar_tab: ToolbarTab::Main,
+                toolbar_tab: ToolbarTab::Model,
                 show_shadows: false,
                 contact_mode: ContactMode::Selected,
                 show_feature_manager: true,
@@ -2622,12 +2622,12 @@ mod tests {
     }
 
     #[test]
-    fn the_dev_toolbar_tab_holds_the_shadow_toggle() {
+    fn the_view_toolbar_tab_holds_the_shadow_toggle() {
         let mut r = root();
-        assert_eq!(r.state.toolbar_tab, ToolbarTab::Main);
+        assert_eq!(r.state.toolbar_tab, ToolbarTab::Model);
         assert!(!r.state.show_shadows);
-        r.set_toolbar_tab(ToolbarTab::Dev);
-        assert_eq!(r.state.toolbar_tab, ToolbarTab::Dev);
+        r.set_toolbar_tab(ToolbarTab::View);
+        assert_eq!(r.state.toolbar_tab, ToolbarTab::View);
         r.toggle_shadows();
         assert!(r.state.show_shadows);
         r.toggle_shadows();

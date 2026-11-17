@@ -43,7 +43,7 @@ pub enum CommandId {
     ViewTop,
     ViewBottom,
     ViewFit,
-    ModeToggle,
+    CollisionToggle,
     ShadowsToggle,
     ContactsSelected,
     ContactsAll,
@@ -63,7 +63,7 @@ pub enum Group {
     Panels,
     Move,
     View,
-    Modes,
+    Collisions,
     Display,
     Contacts,
 }
@@ -94,7 +94,7 @@ impl CommandId {
         CommandId::ViewTop,
         CommandId::ViewBottom,
         CommandId::ViewFit,
-        CommandId::ModeToggle,
+        CommandId::CollisionToggle,
         CommandId::ShadowsToggle,
         CommandId::ContactsSelected,
         CommandId::ContactsAll,
@@ -132,7 +132,7 @@ impl CommandId {
             CommandId::ViewTop => "view.top",
             CommandId::ViewBottom => "view.bottom",
             CommandId::ViewFit => "view.fit",
-            CommandId::ModeToggle => "mode.toggle",
+            CommandId::CollisionToggle => "collision.toggle",
             CommandId::ShadowsToggle => "display.shadows",
             CommandId::ContactsSelected => "display.contacts.selected",
             CommandId::ContactsAll => "display.contacts.all",
@@ -171,7 +171,7 @@ impl CommandId {
             CommandId::ViewTop => "Top",
             CommandId::ViewBottom => "Bottom",
             CommandId::ViewFit => "Fit Room",
-            CommandId::ModeToggle => "Collision Mode",
+            CommandId::CollisionToggle => "Collision Mode",
             CommandId::ShadowsToggle => "Shadows",
             CommandId::ContactsSelected => "Contacts: Selected",
             CommandId::ContactsAll => "Contacts: All",
@@ -197,7 +197,7 @@ impl CommandId {
             CommandId::GroupPanels => Some("⌘G"),
             CommandId::UngroupPanels => Some("⇧⌘G"),
             CommandId::PanelExtend => Some("R"),
-            CommandId::ModeToggle => Some("I"),
+            CommandId::CollisionToggle => Some("I"),
             CommandId::Fullscreen => Some("F11"),
             _ => None,
         }
@@ -232,7 +232,7 @@ impl CommandId {
             | CommandId::InspectorToggle
             | CommandId::ThemeDark
             | CommandId::ThemeLight => Group::View,
-            CommandId::ModeToggle => Group::Modes,
+            CommandId::CollisionToggle => Group::Collisions,
             CommandId::ShadowsToggle | CommandId::Fullscreen => Group::Display,
             CommandId::ContactsSelected | CommandId::ContactsAll | CommandId::ContactsOff => {
                 Group::Contacts
@@ -269,7 +269,7 @@ pub fn enabled(command: CommandId, state: &AppState) -> bool {
 /// Whether a toggle command's state is currently on.
 pub fn checked(command: CommandId, state: &AppState) -> bool {
     match command {
-        CommandId::ModeToggle => {
+        CommandId::CollisionToggle => {
             state.engine.collision_mode() == pro100r_core::document::CollisionMode::Advanced
         }
         CommandId::ShadowsToggle => state.show_shadows,
@@ -323,7 +323,7 @@ pub fn run(command: CommandId, root: &mut RootView) -> bool {
         CommandId::ViewTop => root.set_view(View::Top),
         CommandId::ViewBottom => root.set_view(View::Bottom),
         CommandId::ViewFit => root.fit_room(),
-        CommandId::ModeToggle => root.toggle_collision_mode(),
+        CommandId::CollisionToggle => root.toggle_collision_mode(),
         CommandId::ShadowsToggle => root.toggle_shadows(),
         CommandId::ContactsSelected => root.state.contact_mode = ContactMode::Selected,
         CommandId::ContactsAll => root.state.contact_mode = ContactMode::All,
@@ -359,8 +359,8 @@ pub struct RibbonTab {
 /// enabled state and action come from this table.
 pub const RIBBON: &[RibbonTab] = &[
     RibbonTab {
-        label: "Main",
-        tab: crate::app::ToolbarTab::Main,
+        label: "Model",
+        tab: crate::app::ToolbarTab::Model,
         groups: &[
             RibbonGroup {
                 label: "Panels",
@@ -388,6 +388,16 @@ pub const RIBBON: &[RibbonTab] = &[
                 ],
             },
             RibbonGroup {
+                label: "Collisions",
+                commands: &[CommandId::CollisionToggle],
+            },
+        ],
+    },
+    RibbonTab {
+        label: "View",
+        tab: crate::app::ToolbarTab::View,
+        groups: &[
+            RibbonGroup {
                 label: "View",
                 commands: &[
                     CommandId::ViewPerspective,
@@ -399,18 +409,12 @@ pub const RIBBON: &[RibbonTab] = &[
                 ],
             },
             RibbonGroup {
-                label: "Modes",
-                commands: &[CommandId::ModeToggle],
-            },
-        ],
-    },
-    RibbonTab {
-        label: "Dev",
-        tab: crate::app::ToolbarTab::Dev,
-        groups: &[
-            RibbonGroup {
-                label: "Scene",
-                commands: &[CommandId::ShadowsToggle, CommandId::FeatureManagerToggle],
+                label: "Display",
+                commands: &[
+                    CommandId::ShadowsToggle,
+                    CommandId::FeatureManagerToggle,
+                    CommandId::InspectorToggle,
+                ],
             },
             RibbonGroup {
                 label: "Contacts",
@@ -418,6 +422,14 @@ pub const RIBBON: &[RibbonTab] = &[
                     CommandId::ContactsSelected,
                     CommandId::ContactsAll,
                     CommandId::ContactsOff,
+                ],
+            },
+            RibbonGroup {
+                label: "Appearance",
+                commands: &[
+                    CommandId::ThemeDark,
+                    CommandId::ThemeLight,
+                    CommandId::Fullscreen,
                 ],
             },
         ],
@@ -463,19 +475,16 @@ pub fn menus(state: &AppState) -> Vec<ui_kit_menu::Menu> {
             .item(item(CommandId::FeatureManagerToggle))
             .item(item(CommandId::InspectorToggle))
             .separator()
+            .item(item(CommandId::ShadowsToggle))
+            .item(item(CommandId::ContactsSelected))
+            .item(item(CommandId::ContactsAll))
+            .item(item(CommandId::ContactsOff))
+            .separator()
             .item(item(CommandId::ThemeDark))
             .item(item(CommandId::ThemeLight))
             .separator()
             .item(item(CommandId::Fullscreen)),
         ui_kit_menu::Menu::new("Insert").item(item(CommandId::PanelAdd)),
-        ui_kit_menu::Menu::new("Tools")
-            .item(item(CommandId::ModeToggle))
-            .separator()
-            .item(item(CommandId::ShadowsToggle))
-            .separator()
-            .item(item(CommandId::ContactsSelected))
-            .item(item(CommandId::ContactsAll))
-            .item(item(CommandId::ContactsOff)),
     ]
 }
 
