@@ -1,51 +1,53 @@
 # pro100r
 
-**Open-source кроссплатформенная альтернатива Pro100 на Rust** — быстрый 3D CAD для проектирования корпусной мебели из листовых материалов (ЛДСП, ДСП, МДФ).
+**English** | [Русский](README.ru.md)
+
+**An open-source, cross-platform alternative to Pro100 written in Rust** — a fast 3D CAD for designing cabinet furniture from sheet materials (chipboard, LDSP, MDF).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/editor-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/editor-light.webp">
-  <img alt="Интерфейс редактора pro100r" src="docs/screenshots/editor-dark.webp">
+  <img alt="pro100r editor interface" src="docs/screenshots/editor-dark.webp">
 </picture>
 
-## Зачем pro100r
+## Why pro100r
 
-Классические программы для быстрого проектирования корпусной мебели вроде Pro100 привязаны к Windows, закрыты и распространяются по проприетарной лицензии. **pro100r** создаётся как лёгкое, быстрое и открытое нативное приложение с тем же фокусом на скорость сборки мебели из панелей:
+Classic fast cabinet-design tools like Pro100 are Windows-only, closed-source, and proprietary. **pro100r** is built as a lightweight, fast, open-source native application with the same focus on rapid panel-based furniture assembly:
 
-- **Кроссплатформенность из коробки** — нативная работа на **macOS**, **Linux** (Wayland и X11) и **Windows** без Electron и веб-движков.
-- **Высокая производительность** — чистый **Rust**, аппаратный 3D-рендеринг через **wgpu** (Metal / Vulkan / DX12) и отзывчивый интерфейс на **egui**.
-- **Панель как базовая сущность** — вся модель строится вокруг листовых деталей с их размерами, материалом, декором и ориентацией волокон.
-- **Открытый формат проектов** — сериализация в человекочитаемый JSON, пригодный для Git и внешних инструментов.
+- **Cross-platform out of the box** — runs natively on **macOS**, **Linux** (Wayland and X11), and **Windows** with no Electron or web runtime overhead.
+- **High performance** — pure **Rust**, hardware-accelerated 3D rendering via **wgpu** (Metal / Vulkan / DX12), and a responsive UI built with **egui**.
+- **Panel-first domain model** — everything revolves around sheet panels with their dimensions, material, decor, and wood grain direction.
+- **Open project format** — human-readable JSON serialization that works cleanly with Git and external tools.
 
-## Возможности
+## Features
 
-### Три рабочих режима над одним документом
+### Three Workspaces Over One Document
 
-Переключатель в левой части ленты мгновенно меняет рабочее пространство без копирования проекта или потери выделения:
+The mode switcher on the left edge of the ribbon switches the entire workspace without copying the project or losing selection:
 
-1. **Design (Проектирование)** — 3D-сцена комнаты и мебели, лента команд (*CommandManager*), дерево проекта (*FeatureManager*), панель свойств (*Inspector* / *PropertyManager*) и строка состояния.
-2. **List (Список деталей)** — спецификация деталей, сгруппированная по материалу/плите, с подсчётом количества и площади и фильтрацией по названию. Клик по строке выделяет соответствующие панели в проекте.
-3. **Cutting (Раскрой)** — карта раскроя деталей на листы с настройкой формата листа, учётом пропила (kerf) и обрезки краёв (trim), расчётом процента использования каждого листа и списком деталей, которые не поместились.
+1. **Design** — 3D room and furniture viewport, CommandManager ribbon, FeatureManager design tree, Inspector / PropertyManager, and status bar.
+2. **List** — parts list grouped by stock material, with quantities, total areas, and name filtering. Clicking a row selects the corresponding panels in the project.
+3. **Cutting** — sheet cutting plan with configurable sheet format, blade kerf, and edge trim, reporting per-sheet utilization and any parts that do not fit.
 
-### Быстрое моделирование мебели
+### Fast Furniture Modeling
 
-- **Движение с учётом столкновений** — панели упираются в соседние детали и стены комнаты, с визуализацией зон контакта (для выбранных панелей, для всех или выключено).
-- **Быстрое клонирование** — правый клик во время перетаскивания мгновенно клонирует панель.
-- **Автоподгонка к соседям (`R`)** — растягивание панели до перпендикулярных соседних панелей или стен помещения.
-- **Удобное изменение размеров и позиционирование** — угловые и боковые маркеры ресайза, точные сдвиги с клавиатуры.
-- **Группы и видимость** — группировка/разгруппировка панелей, переименование групп, временное скрытие деталей.
-- **Виды и визуализация** — перспективный вид и стандартные ортографические проекции (спереди, сзади, сверху, снизу), тени, цветные и процедурные древесные декоры с направлением текстуры вдоль длины панели.
-- **Тёмная и светлая темы** — переключение оформления интерфейса на лету.
-- **Полная история Undo / Redo** — отмена и повтор любых изменений геометрии, свойств и групп.
+- **Collision-aware movement** — panels stop against neighboring parts and room walls, with optional contact visualization (selected panels, all panels, or off).
+- **Quick cloning** — right-click during a drag to instantly clone a panel.
+- **Auto-extend to neighbors (`R`)** — stretch a panel out to perpendicular neighboring panels or room walls.
+- **Direct resizing and positioning** — corner and side resize handles plus precise keyboard nudges.
+- **Groups and visibility** — group/ungroup panels, rename groups, and temporarily hide panels.
+- **Views and rendering** — perspective and standard orthographic views (front, rear, top, bottom), shadows, solid colors, and procedural wood decors with grain running along the panel length.
+- **Dark and light themes** — instant theme switching.
+- **Full Undo / Redo history** — revert and replay geometry, property, and grouping edits.
 
-## Быстрый старт
+## Quick Start
 
-### Требования
+### Requirements
 
-- **Rust** — версия указана в [rust-toolchain.toml](rust-toolchain.toml) (`rustup` подхватит её автоматически).
-- Графический драйвер с поддержкой Metal (macOS), Vulkan (Linux/Windows) или DirectX 12 (Windows).
+- **Rust** — toolchain version is pinned in [rust-toolchain.toml](rust-toolchain.toml) (`rustup` picks it up automatically).
+- A GPU driver supporting Metal (macOS), Vulkan (Linux/Windows), or DirectX 12 (Windows).
 
-### Сборка и запуск
+### Build and Run
 
 ```bash
 git clone https://github.com/sun0f3/pro100r.git
@@ -53,49 +55,49 @@ cd pro100r
 cargo run -p pro100r
 ```
 
-Запуск предпросмотра с демонстрационным проектом:
+Launch the preview with a sample project:
 
 ```bash
 cargo run -p pro100r --example editor_preview
 ```
 
-Переменная `PRO100R_PREVIEW` позволяет сразу открыть нужное состояние (`settings`, `menu`, `fullscreen`, `list`, `cutting`, `mode-menu`), а `PRO100R_SHOT=/tmp/shot.png` — снять скриншот окна и завершить работу.
+Use `PRO100R_PREVIEW` to open a specific state directly (`settings`, `menu`, `fullscreen`, `list`, `cutting`, `mode-menu`), and `PRO100R_SHOT=/tmp/shot.png` to capture a window screenshot and exit.
 
-## Архитектура
+## Architecture
 
-Проект организован как Cargo workspace со строгим разделением слоёв. Домен и движок полностью независимы от UI-тулкита (headless) и проверяются автоматически через `cargo xtask`.
+The repository is organized as a Cargo workspace with strict crate layering. The domain and editing engine are completely headless (no UI toolkit dependencies), enforced automatically by `cargo xtask`.
 
 ```text
 crates/
-├── pro100r-core/    # Домен: геометрия, панели, группы, коллизии, спецификация, раскрой, JSON I/O, темы (без UI)
-├── pro100r-engine/  # Движок редактирования: команды, история Undo/Redo, перемещение с коллизиями (без UI)
-├── pro100r-gpu/     # 3D-рендерер на wgpu: сцена, глубина, линии, тени, текстуры
-└── pro100r-ui/      # Фронтенд на egui: оболочка, режимы Design / List / Cutting, виджеты и ui_kit
+├── pro100r-core/    # Domain: geometry, panels, groups, collisions, parts list, cutting plan, JSON I/O, themes (headless)
+├── pro100r-engine/  # Editing engine: commands, Undo/Redo history, collision-aware movement (headless)
+├── pro100r-gpu/     # wgpu 3D renderer: scene, depth, lines, shadows, procedural textures
+└── pro100r-ui/      # egui front end: app shell, Design / List / Cutting modes, widgets, and ui_kit
 apps/
-└── pro100r/         # Нативное кроссплатформенное приложение (eframe) и пример editor_preview
-xtask/               # Проверки архитектуры: границы слоёв, изоляция UI-крейтов, токены тем
+└── pro100r/         # Native cross-platform binary (eframe) and editor_preview example
+xtask/               # Repository checks: crate layers, UI toolkit isolation, and theme token contracts
 ```
 
-Подробнее о проектных решениях, терминологии и визуальной системе:
+More on design decisions, terminology, and the visual system:
 
-- [docs/adr/](docs/adr/) — архитектурные решения (ADR)
-- [GLOSSARY.md](GLOSSARY.md) — глоссарий предметной области
-- [design.md](design.md) — дизайн-система и спецификация интерфейса
+- [docs/adr/](docs/adr/) — Architecture Decision Records (ADRs)
+- [GLOSSARY.md](GLOSSARY.md) — domain glossary
+- [design.md](design.md) — design system and UI specification
 
-## Разработка и тестирование
+## Development and Testing
 
 ```bash
-# Все тесты, включая headless приёмочные тесты UI
+# Run all tests, including the headless UI acceptance suite
 cargo test
 
-# Проверка слоёв и архитектурных контрактов
+# Verify crate layers and architectural contracts
 cargo xtask
 
-# Форматирование и линтер
+# Formatting and linting
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 ```
 
-## Статус проекта
+## Project Status
 
-`pro100r` находится в активной разработке. Архитектура, формат файлов и набор инструментов постепенно развиваются — идеи, багрепорты и pull request'ы приветствуются.
+`pro100r` is in active early development. Architecture, file format, and tools are evolving — ideas, bug reports, and pull requests are welcome.
